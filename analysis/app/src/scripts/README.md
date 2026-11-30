@@ -1,6 +1,6 @@
 # Analysis Orchestration & Post-Processing Scripts (`analysis/app/src/scripts`)
 
-This directory contains shell and Python scripts that wrap `./syspart` for scalable syscall extraction, compress large call graphs, parse Intel Pin and TypeArmor outputs, and perform quick ELF/syscall utility lookups.
+This directory contains shell and Python scripts that wrap `./syspart` for scalable syscall extraction, compress large call graphs, parse Intel Pin outputs, and perform quick ELF/syscall utility lookups.
 
 > **Working Directory Note:** The `compute_syscalls*.sh` scripts invoke `./syspart` and `src/scripts/...` using relative paths, so they **must** be executed from `analysis/app/` (e.g., `cd analysis/app && src/scripts/compute_syscalls.sh ...`).
 
@@ -14,7 +14,6 @@ This directory contains shell and Python scripts that wrap `./syspart` for scala
 | `parse_callgraph_to_json.py` | Python 3 | Streaming compressor converting raw `syspart` callgraph lines into deduplicated JSON with `callee_groups`. |
 | `getsyscalls.py` | Python 3 | BFS reachability over `callgraph.json` + direct syscalls, with optional shortest-path logging. |
 | `parse_pinout.sh` | Bash | Post-processes per-thread Pin output files to extract the dominant serving loop and concurrency model. |
-| `parse_typearmor.sh` | Bash | Converts TypeArmor `binfo.*` output files into a single `typearmor_parsed.txt` consumed by `syspart -t`. |
 | `findmain.sh` | Bash | Recovers the address of `main()` in stripped binaries via `__libc_start_main` relocation + `objdump`. |
 | `convert_sysno_to_name.py` | Python 3 | Translates a file of x86-64 syscall numbers (one per line) into syscall names. |
 
@@ -87,7 +86,7 @@ Loads the callgraph into a `DirectedGraph` (nodes formatted as `<func_name>_<hex
 
 ---
 
-### 3. Dynamic Profiling & TypeArmor Helpers
+### 3. Dynamic Profiling Helper
 
 #### `parse_pinout.sh`
 ```bash
@@ -99,16 +98,6 @@ Iterates over per-thread Pin trace files (`<tid>_<pid>`) inside `<OUTDIR>/pin`:
 - Appends `<funcname> <entry_hex> (<funcname>+0x<rel_offset>)` to `<OUTDIR>/pin.out`.
 - Infers whether the server is single/multi-process and single/multi-threaded from the distinct `pid` and `tid` filenames.
 - **Prerequisite & Quirk:** Expects `<OUTDIR>/functions.out` to exist (e.g., generated from `grep '^FUNC' loops_output.out > $OUTDIR/functions.out` — note column 3 of `FUNC <name> <hex_addr>` is the function's hex address). Also, only the single-process/single-threaded summary line is appended to `pin.out`; the other three concurrency messages print to `stdout`.
-
-#### `parse_typearmor.sh`
-```bash
-analysis/app/src/scripts/parse_typearmor.sh <TYPEARMOR_BINFO_DIR>
-```
-Reads all `binfo.<lib>` files in `<TYPEARMOR_BINFO_DIR>` and writes `<TYPEARMOR_BINFO_DIR>/typearmor_parsed.txt` with normalized lines consumed by `IPCallGraph::parseTypeArmor()` (`syspart -t`):
-- `fnargs <lib> <hex_addr> <nargs>` (from `[args]` and `[varargs]`)
-- `icallargs <lib> <hex_addr> <nargs>` (from `[icall-args]`)
-- `nonvoidfn <lib> <hex_addr>` (from `[non-voids]`)
-- `nonvoidicall <lib> <hex_addr>` (from `[non-void-icalls]`)
 
 ---
 

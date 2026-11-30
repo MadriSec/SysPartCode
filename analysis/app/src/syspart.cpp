@@ -324,86 +324,6 @@ void Syspart::findDirectSyscalls()
     }
 }
 
-void Syspart::findDerivedSyscalls1(Function* func)
-{
-    bool updateFlag = false;
-    int iter=0;
-    int complexity=0;
-    do
-    {
-        iter++;
-        updateFlag = false;
-        vector<IPCallGraphNode*> processed;
-        set<IPCallGraphNode*> updated;
-        queue<IPCallGraphNode*> q;
-        auto startnode = ip_callgraph.getNode(func);
-        q.push(startnode);
-        while(!q.empty())
-        {
-            auto curnode = q.front();
-            q.pop();
-            if(iter > 1)     
-            {
-                if(updated.find(curnode) == updated.end())
-                    continue;
-            }           
-
-            auto sys_node_iter = syscall_mapping.find(curnode);
-            if(sys_node_iter != syscall_mapping.end())
-            {
-                auto sysnode = sys_node_iter->second;
-                auto bs = (sysnode->syscall_info)[sysnode];
-                auto par = curnode->getParent();
-                for(auto pp : par)
-                {
-                    auto par_iter = syscall_mapping.find(pp);
-                    SysNode *parnode;
-                    if(par_iter != syscall_mapping.end())
-                    {
-                        parnode = par_iter->second;
-                    }
-                    else
-                    {
-                        parnode = new SysNode;
-                    }
-                    auto par_iter1 = (parnode->syscall_info).find(sysnode);
-                    if(par_iter1 != (parnode->syscall_info).end())
-                    {
-                        auto par_bs = par_iter1->second;
-                        if(par_bs != bs)
-                        {
-                            updateFlag = true;
-                            (parnode->syscall_info)[sysnode] = bs;
-                            (parnode->syscall_info)[parnode] = (parnode->syscall_info)[parnode] | bs;
-                            updated.insert(pp);
-                        }
-                    }
-                    else
-                    {
-                        updateFlag = true;
-                        (parnode->syscall_info)[sysnode] = bs;
-                        (parnode->syscall_info)[parnode] = (parnode->syscall_info)[parnode] | bs;
-                        updated.insert(pp);
-                    }
-                }
-            }
-            auto children = curnode->getAllCallTargets();
-            for(auto ch : children)
-            {
-                if(find(processed.begin(), processed.end(), ch) == processed.end())
-                {
-                    q.push(ch);
-                }
-            }
-            processed.push_back(curnode);
-            complexity++;
-            //cout<<complexity<<endl;
-        }
-        processed.clear();
-    }while(updateFlag);
-}
-
-
 void Syspart::findDerivedSyscalls(Function* func)
 {
     int complexity=0;
@@ -614,109 +534,6 @@ void Syspart::findDerived4()
 	{
 		(idToSysNode[u]->syscall_info)[idToSysNode[u]] = syscalls[u];
 	}
-}
-
-void Syspart::findDerivedSyscalls3(Function* func)
-{
-    bool build_flag = false;
-    int build_count = 0;
-
-    auto ip_node = ip_callgraph.getNode(func);
-    if(ip_node == NULL)
-    	return;
-
-    do
-    {   
-        //cout<<"Building syscall tree "<<build_count<<endl;
-        //build_count++;
-        build_flag = false;
-
-       	for(auto s : syscall_mapping)
-    	{
-    		(s.second)->color = WHITE;
-    	}
-      
-        buildSysCallTree(ip_node, &build_flag);
-       
-    } while(build_flag);	
-
-    for(auto s : syscall_mapping)
-    {
-        auto sysnode = s.second;
-        string bs_string(600,'0');
-        bitset<600> bs(bs_string);
-        for(auto ss : sysnode->syscall_info)
-        {
-            if(sysnode != ss.first)
-                bs |= ss.second;
-        }
-        for(int i=0; i<600; i++)
-        {
-            if(bs.test(i))
-                sysnode->derived_syscalls.insert(i);
-        }
-    }
-
-}
-
-bitset<600> Syspart::buildSysCallTree(IPCallGraphNode* ip_node, bool *flag)
-{
-	auto iter = syscall_mapping.find(ip_node);
-  	if(iter == syscall_mapping.end())
-  		return NULL;
-
-  	auto n = (iter)->second;
-	auto children = ip_node->getAllCallTargets();
-
-    if(n->color == GREY)    //When cycle is detected
-    {
-         return (n->syscall_info)[n];
-    }
-    else if(children.size()==0 || (n->color!=WHITE))    //Leaf edge or node already processed
-    {
-        return (n->syscall_info)[n];
-    }
-    //cout<<"Processing "<<n->func->getName()<<endl;
-    n->color = GREY;        //Started processing, not complete
-    //cout<<build_recursion<<n->name<<" "<<build_count<<endl;
-    build_count++;
-    cout<<build_count<<endl;
-    bitset<600> bsFinal = (n->syscall_info)[n];
-    string bs_init_string(600,'0');
-    for(auto child : children)    //Loop to get the all the system calls of its children
-    {
-        
-        auto syscallVec = buildSysCallTree(child, flag);
-   
-   		auto iter = syscall_mapping.find(child);
-  		if(iter == syscall_mapping.end())
-  			continue;
-  		auto child_node = iter->second;
-
-        auto mapIter = (n->syscall_info).find(child_node);
-
-        
-        bitset<600> bs(bs_init_string);
-        if(mapIter != (n->syscall_info).end())  //contains
-        {
-            bs = mapIter->second;
-                    //cout<<"\n Before bs : "<<bs<<endl;
-        }   
-             
-        auto bs_result = syscallVec ^ bs;   //Checking if the syscalls of the child have changed from what we already had
-        if(bs_result.any())       //Syscalls changed
-        {
-            *flag = true;
-        }
-
-
-        (n->syscall_info)[child_node] = syscallVec;
-        bsFinal |= syscallVec;
-       
-    }
-    (n->syscall_info)[n] = bsFinal;
-    n->color = BLACK;
-    return (n->syscall_info)[n];
 }
 
 set<int> Syspart::getSyscallsofFini()
@@ -949,14 +766,13 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
 
 }
 
-void Syspart::isFunctionReachable(string address, string start, string end, bool icanalysisFlag, bool typearmorFlag)
+void Syspart::isFunctionReachable(string address, string start, string end, bool icanalysisFlag)
 {
     address_t addr = (address_t)stol(address, NULL, 16);
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     ip_callgraph.generate();
     finiFuncs = ip_callgraph.getFiniFuncs();
     ip_callgraph.addNssEdges();
@@ -1323,262 +1139,8 @@ set<Function*> Syspart::getThreadStartFunction()
     }
     return found_funcs;
 }
-//Method 
-void Syspart::find_syscalls_in_thread(bool direct, bool icanalysisFlag, bool typearmorFlag)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-    findDirectSyscalls();
-    findDerivedSyscalls(start_func);
-    set<Function*> found_funcs = getThreadStartFunction();
 
-
-    for(auto f : found_funcs)
-    {
-        //cout<<"\n Syscalls of function : "<<f->getName()<<endl;
-        getSyscallInfo(f);
-        char ad[50];
-        cout<<"\n Enter loop address of function "<<f->getName()<<endl;
-        cin >> ad;
-        if(strcmp("n",ad) == 0)
-            continue;
-        address_t addr = (address_t)strtol(ad, NULL, 16); 
-        LoopAnalysis la;
-        la.detectLoops(f);
-        auto cur_loop = la.getLoop(addr, (Module*)f->getParent()->getParent());
-        if(cur_loop == NULL)
-        {
-            cout<<"\n No loop found with the provided info";
-            continue;
-        }
-        auto loop_body = cur_loop->loopBody;
-        auto sysnode_found = getSysNode(f);
-        auto ipnode_found = ip_callgraph.getNode(f);
-        auto direct_ch = ipnode_found->getDirectChildren();
-        auto indirect_ch = ipnode_found->getIndirectChildren();
-        set<int> loop_syscalls;
-        for(auto b : loop_body)
-        {
-            for(auto instr : CIter::children(b))
-            {
-                auto iter = ((sysnode_found)->syscallMap).find(instr);
-                if(iter != ((sysnode_found)->syscallMap).end())
-                {
-                    for(auto i : iter->second)
-                    {
-                        loop_syscalls.insert(i);
-                    }
-                }
-                auto d_iter = direct_ch.find(instr->getAddress());
-                if(d_iter != direct_ch.end())
-                {
-                    for(auto ip : *(d_iter->second))
-                    {
-                        auto sy = syscall_mapping.find(ip);
-                        if(sy == syscall_mapping.end())
-                            continue;
-                        auto sy_set = getSyscalls(sy->second);
-                        loop_syscalls.insert(sy_set.begin(), sy_set.end());
-                    }
-                }
-
-                auto ind_iter = indirect_ch.find(instr->getAddress());
-                if(ind_iter != indirect_ch.end())
-                {
-                    for(auto ip : *(ind_iter->second))
-                    {
-                        auto sy = syscall_mapping.find(ip);
-                        if(sy == syscall_mapping.end())
-                            continue;
-                        auto sy_set = getSyscalls(sy->second);
-                        loop_syscalls.insert(sy_set.begin(), sy_set.end());
-                    }
-                }
-
-            }
-        }
-
-        cout<<"\n Syscalls of loop starting at : "<<std::hex<<(cur_loop)->entry->getAddress()<<" "<<std::dec<<loop_syscalls.size()<<endl;
-
-        for(auto i : loop_syscalls)
-        {
-            cout<<system_calls[i]<<" ";
-        }
-    }
-
-}
-
-int Syspart::isNonReturn(ControlFlowGraph *cfg, Block* bl, set<Block*> visited)
-{
-    auto noreturn_iter = noreturn_done.find(bl);
-    if(noreturn_iter != noreturn_done.end())
-    {
-        return noreturn_iter->second;
-    }
-    if(visited.count(bl) != 0)  //If already visited in this path
-    {
-        //cout<<std::hex <<bl->getAddress()<<" returning -1 A"<<endl;
-        return -1;
-    }
-    visited.insert(bl);
-
-    for(auto instr : CIter::children(bl))
-    {
-        if(auto cfi = dynamic_cast<ControlFlowInstruction *>(
-                instr->getSemantic())) 
-        {
-            if(!cfi->returns())   //Non-returning
-            {
-                //cout<<std::hex <<bl->getAddress()<<" returning 1 B"<<endl;
-                return 1;
-            }
-        }
-    }
-    int ret = 1;
-    bool endNode = true;
-    auto node_id = cfg->getIDFor(bl);
-    auto node = cfg->get(node_id);
-    for(auto& link : node->forwardLinks())
-    {
-        endNode = false;
-        auto cflink = dynamic_cast<ControlFlowLink *>(&*link);
-        auto dest_id = cflink->getTargetID();
-        auto dest_node = (cfg->get(dest_id))->getBlock();
-        int t = isNonReturn(cfg, dest_node, visited);
-        if(t == -1)
-            continue;
-        ret = ret & t;
-    }
-    if(endNode)
-        ret = 0;
-    noreturn_done[bl] = ret;
-    return ret;
-}
-
-//Reachability Analysis
-void Syspart::findReachableCode(bool direct, bool icanalysisFlag, bool typearmorFlag, address_t addr, string func_name)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-   ip_callgraph.addNssEdges();
-   finiFuncs = ip_callgraph.getFiniFuncs();
-   initFuncs = ip_callgraph.getInitFuncs();
-    //findDirectSyscalls();
-    //findDerivedSyscalls(start_func);
-    for(auto i : ip_callgraph.nodeMap)
-    {
-       auto f = i.first;
-       if(!f->returns())
-           cout<<f->getName()<<" is a no-return function"<<endl;
-    }
-    auto func = findFunctionByName(func_name);
-    if(func == NULL)
-    {
-        cout<<"Function not found"<<endl;
-        return;
-    }
-   
-   Block* start_bl=NULL;
-   for(auto block : CIter::children(func))
-   {
-        if(block->getAddress() == addr)
-        {
-            start_bl = block;
-        }
-   }
-   if(start_bl == NULL)
-        return;
-    set<Block*> visited;
-    noreturn_done.clear();
-    auto graph = new ControlFlowGraph(func);
-    int ret = isNonReturn(graph, start_bl, visited);
-    if(ret == 1)
-    {
-        cout<<"\n Is non-returning \n";
-    }
-    else if(ret == 0)
-    {
-        cout<<"\nReturns \n";
-    }
-    else if(ret == -1)
-    {
-        cout<<"\nLoops\n";
-    }                        
-}
-
-/***** FINDS ALL FUNCTIONS ACCESSIBLE FROM START_FUNC THAT DIRECTLY INVOKES SYSCALLS ***/
-void Syspart::getDirectSyscallsFromStart()
-{
-	queue<Function*> q;
-	set<Function*> processed;
-	q.push(start_func);
-	processed.insert(start_func);
-
-	while(!q.empty())
-	{
-		auto f = q.front();
-		q.pop();
-
-		auto ip_node = ip_callgraph.getNode(f);
-		auto iter = syscall_mapping.find(ip_node);
-  		if(iter == syscall_mapping.end())
-  			continue;
-		auto sys_node = iter->second;
-
-		auto direct = (sys_node)->direct_syscalls;
-		//cout<<"FUNC "<<f->getName()<<" "<<std::hex<<f->getAddress()<<" "<<f<<endl;	
-		if(direct.size() > 0)
-		{
-			for(auto d : direct)
-			{
-				cout<<"\n"<<f->getName()<<" "<<std::hex<<f->getAddress()<<" "<<f<<" ("<<f->getParent()->getParent()->getName()<<") : "<<system_calls[d]<<" ";
-			}
-		}
-		auto children = ip_node->getAllCallTargets();
-		for(auto ch : children)
-		{
-			auto child_func = ch->getFunction();
-			if(processed.find(child_func) == processed.end())
-			{
-				q.push(child_func);
-				processed.insert(child_func);
-
-			}
-		}
-        getDirectSyscalls();
-	}
-}
-
-void Syspart::getDirectSyscalls()
-{
-    for(auto d : who_invokes_syscalls)
-    {
-        auto syscallNo = d.first;
-        auto vec = d.second;
-        for(auto v : vec)
-            cout<<v->func->getName()<<" "<<v->func->getAddress()<<" "<<v->func<<" : "<<system_calls[syscallNo]<<endl;
-    }
-
-}
-
-void Syspart::run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag, bool typearmorFlag, string function1, string function2, int reg1, int reg2, char*filename)
+void Syspart::run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag, string function1, string function2, int reg1, int reg2, char*filename)
 {
     auto func1 = findFunctionByName(function1);
     if(func1 == NULL)
@@ -1595,9 +1157,6 @@ void Syspart::run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag,
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(typearmorFlag)
-        ip_callgraph.setTypeArmorPath(typearmorPath);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -1606,14 +1165,11 @@ void Syspart::run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag,
     finiFuncs = ip_callgraph.getFiniFuncs();
     initFuncs = ip_callgraph.getInitFuncs();
     ip_callgraph.printCallGraphWithCallsites();
-    //ip_callgraph.printCallGraph();
-    //ip_callgraph.printCallGraphofApplication();
-    //ip_callgraph.printDirectEdges();
     cout<<"ARGUMENTRES-BEGIN-FUNC1"<<endl;
     SyspartUtility util(program, &ip_callgraph, 0);
     util.initialize();
     std::unordered_set<UDResult> res1;
-    util.getArgumentsPassedToFunction(func1, reg1, res1);    
+    util.getArgumentsPassedToFunction(func1, reg1, res1);
 
     cout<<"ARGUMENTRES-BEGIN-FUNC2"<<endl;
     std::unordered_set<UDResult> res2;
@@ -1621,15 +1177,12 @@ void Syspart::run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag,
 }
 
 /**** PRINT CALLGRAPH ********/
-void Syspart::run1(bool direct, bool icanalysisFlag, bool typearmorFlag)
+void Syspart::run1(bool direct, bool icanalysisFlag)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(typearmorFlag)
-        ip_callgraph.setTypeArmorPath(typearmorPath);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -1638,14 +1191,10 @@ void Syspart::run1(bool direct, bool icanalysisFlag, bool typearmorFlag)
     finiFuncs = ip_callgraph.getFiniFuncs();
     initFuncs = ip_callgraph.getInitFuncs();
     ip_callgraph.printCallGraphWithCallsites();
-    //ip_callgraph.printCallGraph();
-    //ip_callgraph.printCallGraphofApplication();
-    //ip_callgraph.printDirectEdges();
-      
 }
 
 /**** PRINT CALLGRAPH ********/
-void Syspart::run16(bool direct, bool icanalysisFlag, bool typearmorFlag, int option)
+void Syspart::run16(bool direct, bool icanalysisFlag, int option)
 {
     vector<Function*> allfuncs;
     for(auto module : CIter::children(program))
@@ -1662,9 +1211,6 @@ void Syspart::run16(bool direct, bool icanalysisFlag, bool typearmorFlag, int op
 
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(typearmorFlag)
-        ip_callgraph.setTypeArmorPath(typearmorPath);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -1717,7 +1263,7 @@ void Syspart::run16(bool direct, bool icanalysisFlag, bool typearmorFlag, int op
 
 
 /**** PRINT CALLGRAPH ********/
-void Syspart::run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int option)
+void Syspart::run15(bool direct, bool icanalysisFlag, int option)
 { 
     std::ifstream inputFile(startFuncFile);
 
@@ -1743,9 +1289,6 @@ void Syspart::run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int op
 
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(typearmorFlag)
-        ip_callgraph.setTypeArmorPath(typearmorPath);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -1797,13 +1340,12 @@ void Syspart::run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int op
 
 
 /****** PRINTS SYSCALLINFO OF a specific function or ALL FUNCTIONS ****/
-void Syspart::run2(bool direct, bool icanalysisFlag, bool typearmorFlag, string func_name)
+void Syspart::run2(bool direct, bool icanalysisFlag, string func_name)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -1915,114 +1457,13 @@ void Syspart::run2(bool direct, bool icanalysisFlag, bool typearmorFlag, string 
     }
 }
 
-/******* PRINTS FUNCTIONS REACHABLE FROM STARTFUNC THAT INVOKE SYSCALLS DIRECTLY ********/
-
-void Syspart::run3(bool direct, bool icanalysisFlag, bool typearmorFlag)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-    findDirectSyscalls();
-    findDerivedSyscalls(start_func); 
-    getDirectSyscallsFromStart();
-    getDirectSyscalls();
-    
-}
-
-/*********** FUNCTION THAT PRINTS THE CHILD/CHILDREN FROM WHICH IT DERIVES A SPECIFIC SYSTEM CALL 
-            OR IN CASE OF SYSTEM CALLS IT DIRECTLY INVOKES, PRINTS THAT ***********/
-void Syspart::run10(bool direct, bool icanalysisFlag, bool typearmorFlag, string sys_name)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-    findDirectSyscalls();
-    findDerivedSyscalls(start_func);
-
-    int sysint;
-    bool flag = false;
-    for(auto i : system_calls)
-    {
-        if(i.second == sys_name)
-        {
-            sysint = i.first;
-            flag = true;
-            break;
-        }
-    }
-
-    if(!flag)
-    {
-        cout<<"System call with name "<<sys_name<<" not found"<<endl;
-        return;
-    }
-    for(auto s : syscall_mapping)
-    {
-        auto f = s.first;
-        auto ss = s.second;
-        for(auto i : ss->syscall_info)
-        {
-            auto b = i.second;
-            if(b.test(sysint))
-            {
-                cout<<"\n"<<f->getFunction()->getName()<<"->"<<(i.first)->func->getName()<<endl;
-               
-            }
-        }
-    }
-}
-
-/*********** PRINTS GLOBAL AT LIST **************/
-void Syspart::run4(bool direct, bool icanalysisFlag, bool typearmorFlag)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    ip_callgraph.addNssEdges();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    auto gl = ip_callgraph.getGlobalATList();
-    for(auto g : gl)
-    {
-        cout<<g->getName()<<"\t"<<std::hex<<g->getAddress()<<"\t"<<g->getParent()->getParent()->getName()<<endl;
-    }
-    cout<<"#GLOBAL AT LIST : "<<std::dec<<gl.size()<<endl;
-}
-
 /******* INFO ABOUT AT FUNCTIONS AND WHERE IT IS ADDRESS TAKEN ***********/
-void Syspart::run5(bool direct, bool icanalysisFlag, bool typearmorFlag)
+void Syspart::run5(bool direct, bool icanalysisFlag)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -2054,13 +1495,12 @@ void Syspart::run5(bool direct, bool icanalysisFlag, bool typearmorFlag)
 }
 
 //Method that prints if fork() and pcreate() methods are invoked in the application
-void Syspart::run6(bool direct, bool icanalysisFlag, bool typearmorFlag)
+void Syspart::run6(bool direct, bool icanalysisFlag)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -2105,13 +1545,12 @@ void Syspart::run6(bool direct, bool icanalysisFlag, bool typearmorFlag)
 /********* Function that find the difference between syscalls accessible from startfunc 
            and the syscalls accessible from function named 'fname' which is passed as 
            argument to the function ***********/
-void Syspart::run7(bool direct, bool icanalysisFlag, bool typearmorFlag, string fname)
+void Syspart::run7(bool direct, bool icanalysisFlag, string fname)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -2150,13 +1589,12 @@ void Syspart::run7(bool direct, bool icanalysisFlag, bool typearmorFlag, string 
     cout<<"\nTotal system calls of function : "<<mainloop.size()<<endl;
 }
 
-void Syspart::getPartitionSize(bool direct, bool icanalysisFlag, bool typearmorFlag, string fname)
+void Syspart::getPartitionSize(bool direct, bool icanalysisFlag, string fname)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -2212,14 +1650,13 @@ void Syspart::getPartitionSize(bool direct, bool icanalysisFlag, bool typearmorF
     cout<<"Partition size of function "<<fname<<" "<<partitionSize<<endl;
 }
 
-void Syspart::ifPathExists(string start,string end, bool icanalysisFlag, bool typearmorFlag)
+void Syspart::ifPathExists(string start,string end, bool icanalysisFlag)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
 
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     ip_callgraph.generate();
     finiFuncs = ip_callgraph.getFiniFuncs();
     initFuncs = ip_callgraph.getInitFuncs();
@@ -2308,13 +1745,12 @@ void Syspart::getCallPath(IPCallGraphNode* n, int depth, set<IPCallGraphNode*> *
 
 /****** Function which traces back the callpath of functions which are passed as argument to the function, 
         back to main() *****/
-void Syspart::run8(bool direct, bool icanalysisFlag, bool typearmorFlag, vector<string> funcs)
+void Syspart::run8(bool direct, bool icanalysisFlag, vector<string> funcs)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -2350,13 +1786,12 @@ void Syspart::run8(bool direct, bool icanalysisFlag, bool typearmorFlag, vector<
 
 /**** FUNCTION WHICH PRINTS FOR EACH AT FUNCTION, THE SYSTEM CALLS THAT ARE ACCESSIBLE 
       ONLY USING DIRECT EDGES FROM THE AT FUNCTION ****/
-void Syspart::run9(bool direct, bool icanalysisFlag, bool typearmorFlag)
+void Syspart::run9(bool direct, bool icanalysisFlag)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -2412,16 +1847,13 @@ void Syspart::run9(bool direct, bool icanalysisFlag, bool typearmorFlag)
    USING NORETURN ANALYSIS AND IPCALLGRAPH AND SYSCALL ANALYSIS,
    AND PRINTS THE FILTERED SYSTEM CALLS */
 
-void Syspart::syscallsOfMainLoop(bool icanalysisFlag, bool typearmorFlag, string addr, string func_name)
+void Syspart::syscallsOfMainLoop(bool icanalysisFlag, string addr, string func_name)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
 
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(typearmorFlag)
-        ip_callgraph.setTypeArmorPath(typearmorPath);
     ip_callgraph.generate();
     finiFuncs = ip_callgraph.getFiniFuncs();
     initFuncs = ip_callgraph.getInitFuncs();
@@ -2605,25 +2037,13 @@ void Syspart::syscallsOfMainLoop(bool icanalysisFlag, bool typearmorFlag, string
     cout<<"PARTITION_SIZE "<<partitionSize<<endl;
 }
 
-void Syspart::run11()
-{
-    for(auto module : CIter::children(program))
-        {
-            for(auto func : CIter::functions(module))
-            {
-                    cout<<func->getName()<<"\t"<<std::hex<<func->getAddress()<<"\t"<<module->getName()<<endl;
-            }
-        }
-}
-
 /**** PRINT ONLY INDIRECT EDGES OF CALLGRAPH ********/
-void Syspart::run12(bool direct, bool icanalysisFlag, bool typearmorFlag)
+void Syspart::run12(bool direct, bool icanalysisFlag)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     if(direct)
         ip_callgraph.generateDirectCallGraph();
     else
@@ -2635,79 +2055,7 @@ void Syspart::run12(bool direct, bool icanalysisFlag, bool typearmorFlag)
       
 }
 
-/**** PRINT ONLY DIRECT EDGES OF CALLGRAPH ********/
-void Syspart::run13(bool direct, bool icanalysisFlag, bool typearmorFlag)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-    ip_callgraph.printDirectEdges();
-      
-}
-
-void Syspart::printAllSections()
-{
-    for(auto module : CIter::children(program))
-    {
-        for(auto region : CIter::regions(module))
-        {
-
-            for(auto dataSection : CIter::children(region))
-            {
-         
-                    for(auto gl : dataSection->getGlobalVariables())
-                    {        
-                        auto glOffset = gl->getAddress()-module->getBaseAddress();
-                        cout<<"Module "<<module->getName()<<" " <<std::hex<<module->getBaseAddress() << " Region "<<region->getName()<<" DataSection "<<dataSection->getName()<<" " <<dataSection->getType()<<"Global "<<gl->getName()<<" "<<std::hex<<gl->getAddress()<<" "<<glOffset<<" " <<std::dec<<gl->getSize()<<endl;
-                    }
-                for(auto var : CIter::children(dataSection))
-                {
-                    auto link = var->getDest();
-                    auto varOffset = var->getAddress()-module->getBaseAddress();
-                    cout<<"Module "<<module->getName()<<" " <<std::hex<<module->getBaseAddress() << " Region "<<region->getName()<<" DataSection "<<dataSection->getName()<<" " <<dataSection->getType();
-                    cout<<" DataVariable "<<std::hex<<var->getAddress()<<" " <<varOffset<<" "<<var->getName()<<" Size "<<std::dec<<var->getSize();
-                    if(link)
-                    {
-                        //LOG(20, "TypeID " << typeid(*link).name());
-                        if(dynamic_cast<DataOffsetLink *>(&*link))
-                            cout<<" Dataoffset_link_address "<<std::hex<<link->getTargetAddress();
-                        else
-                            cout<<" Dataoffset_link_address NULL";
-                        if(link->getTarget())
-                            cout<<" Target " << typeid(*link->getTarget()).name() << " " <<std::hex<<link->getTargetAddress();
-                        else
-                            cout<<" Target NULL NULL"; 
-                        if(auto target = dynamic_cast<Function *>(&*link->getTarget()))
-                        {   
-                            cout<<" FUNC " << target->getName()<<" "<<target->getAddress()<<endl;
-                        }
-                        else if(auto target = dynamic_cast<DataSection *>(&*link->getTarget()))
-                        {
-                            cout<<" DS "<< target->getName()<<" "<<target->getType()<<endl;
-
-                        }
-                        else
-                        {
-                            cout<<" UNKNOWN NULL NULL"<<endl;
-                        }
-                        
-                    }
-                }
-            }
-        }
-    }
-}
-
-void Syspart::getArgumentValue(bool icanalysisFlag, bool typearmorFlag, string function, int reg, char* filename)
+void Syspart::getArgumentValue(bool icanalysisFlag, string function, int reg, char* filename)
 {
     auto func = findFunctionByName(function);
     if(func == NULL)
@@ -2719,7 +2067,6 @@ void Syspart::getArgumentValue(bool icanalysisFlag, bool typearmorFlag, string f
     ip_callgraph.setRoot(start_func);
     //ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     ip_callgraph.generate();
     finiFuncs = ip_callgraph.getFiniFuncs();
     initFuncs = ip_callgraph.getInitFuncs();
@@ -2730,91 +2077,12 @@ void Syspart::getArgumentValue(bool icanalysisFlag, bool typearmorFlag, string f
     util.getArgumentsPassedToFunction(func, reg , res);
 }
 
-void Syspart::printDlArgs(string dlname)
-{
-	Function* func = NULL;
-	bool found = false;
-	auto module_libc = program->getLibc();
-	for(auto f : CIter::functions(module_libc))
-	{
-		auto fname = f->getName();
-		if (fname.find(dlname) == 0)
-		{
-			cout<<fname<<" found "<<endl;
-			found = true;
-			func = f;
-			break;
-		}
-	}
-	if(!found)
-	{
-		cout<<"Function "<<dlname<<" not found"<<endl;
-		return;
-	}
-	ip_callgraph.setProgram(program);
-    	ip_callgraph.setRoot(start_func);
-    	ip_callgraph.setIcanalysis(true);
-    	ip_callgraph.generate();
-    	finiFuncs = ip_callgraph.getFiniFuncs();
-    	initFuncs = ip_callgraph.getInitFuncs();
-    	SyspartUtility util(program, &ip_callgraph, 0);
-    	util.initialize();
-	int reg;
-	if(dlname == "dlopen")
-		reg = 7;
-	else if(dlname == "dlsym")
-		reg = 6;
-    	std::unordered_set<UDResult> res;
-	util.getArgumentsPassedToFunction(func, reg , res);
-}
-
-
-/****** PRINTS SYSCALLINFO OF a specific function or ALL FUNCTIONS ****/
-void Syspart::run14(bool direct, bool icanalysisFlag, bool typearmorFlag, string func_name)
+void Syspart::printAICT(bool icanalysisFlag)
 {
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.resolveNss(setup);
     ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
-    if(typearmorFlag)
-        ip_callgraph.setTypeArmorPath(typearmorPath);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-    SyspartUtility util(program, &ip_callgraph, 1);
-    if(func_name != "*")
-    {
-        auto f = findFunctionByName(func_name);
-        auto n = ip_callgraph.getNode(f);
-        if(n != NULL)
-            util.findIndirectCallTargets(n);
-
-    }
-    else
-    {
-        for(auto f : ip_callgraph.nodeMap)
-        {
-            auto fnode = f.second;
-            if(fnode->hasIndirectCall())
-                util.findIndirectCallTargets(fnode);
-
-        }
-    }
-}
-
-
-void Syspart::printAICT(bool icanalysisFlag, bool typearmorFlag)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.setTypeArmor(typearmorFlag);
     ip_callgraph.generate();
     finiFuncs = ip_callgraph.getFiniFuncs();
     initFuncs = ip_callgraph.getInitFuncs();
@@ -2849,7 +2117,7 @@ void Syspart::printAICT(bool icanalysisFlag, bool typearmorFlag)
     cout<<"#APP AVERAGE INDIRECT CALL TARGET : "<< (sumapp/napp) << endl;
 }
 
-void Syspart::getSyscallsFromDlsym(bool direct, bool icanalysisFlag, bool typearmorFlag, string file_name)
+void Syspart::getSyscallsFromDlsym(bool direct, bool icanalysisFlag, string file_name)
 {
     struct data
     {
@@ -2964,7 +2232,6 @@ void Syspart::getSyscallsFromDlsym(bool direct, bool icanalysisFlag, bool typear
     ip_callgraph.setProgram(program);
     ip_callgraph.setRoot(start_func);
     ip_callgraph.setIcanalysis(false);
-    ip_callgraph.setTypeArmor(false);
     ip_callgraph.resolveNss(setup);
 
     ip_callgraph.addNssEdges();
@@ -3210,16 +2477,5 @@ int Syspart::getNoReturnFnCount()
         }
     }
     return count;
-}
-
-void Syspart::printFunctions()
-{
-	for(auto module : CIter::children(program))
-	{
-		for(auto func : CIter::functions(module))
-		{
-			cout<<func->getName()<<" "<<std::hex<<func->getAddress()<<" "<<module->getName()<<endl;
-		}
-	}
 }
 

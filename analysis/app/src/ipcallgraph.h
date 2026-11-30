@@ -117,8 +117,6 @@ class IPCallGraphNode
 	set<address_t> indirectCalls; //Instruction with an indirect call
 	map<address_t, set<IPCallGraphNode*>> ATFunctions;	//Functions which are address taken(AT) along with the address of the instruction where it is AT
 	int color;
-	//set<IPCallGraphNode*> allATFunctions;
-	map<address_t,int> nargs_icall; //From TypeArmor
 	map<address_t, bool> icallResolved;
 	map<tuple<address_t, IPCallGraphNode*>, bool> parentType;
 	std::set<Function*> atreturns;
@@ -329,14 +327,7 @@ class IPCallGraph
                 std::vector<EdgeInfo> edges;
 
 
-	//TypeArmor variables
-	map<Function*, int> functionNargs;
-	set<Function*> nonvoidFn;
-	map<tuple<address_t,Module*>, int> icallNargs;
-	set<tuple<address_t,Module*>> nonvoidIcall;
 	bool icanalysisFlag = false;
-	bool typeArmorFlag = false;
-	string typeArmorPath;
 	Program* program = NULL;
 	Function* startfunc = NULL;
 	vector<Function*> finiFuncs;
@@ -361,8 +352,6 @@ class IPCallGraph
 	bool handleArgumentFnPtr(int reg, Function* f, Instruction* instr, Function* atfunc);
 	void checkForSymbols();
 	void generateIndirectEdges(IPCallGraphNode* n);
-	void generateIndirectEdgesWithTypeArmor(IPCallGraphNode* n, address_t addr, const set<IPCallGraphNode*>& at);
-	void parseTypeArmor();
 	void printNodeInfo();
 	struct DataSectionIndex {
 		struct GlobalRange {
@@ -410,7 +399,6 @@ class IPCallGraph
 	set<tuple<Module*,DataVariable*>> dataVariables;
 	DataFlow df;
 	int totResolvedIcTarget=0;
-	int totTypeArmorTarget=0;
 	std::map<std::tuple<int, Function*, Instruction*>, bool> handle_arg_cache;
 	int forwardDfAnalysisType=0;
 	ChildListManager listManager;
@@ -465,18 +453,9 @@ class IPCallGraph
 	{
 		this->icanalysisFlag = flag;
 	}
-	void setTypeArmor(bool flag) //typeArmorFlag determines if you want to add typearmor analysis to filter indirect call targets
-	{
-		this->typeArmorFlag = flag;
-	}
-	void setTypeArmorPath(string path)
-	{
-		this->typeArmorPath = path;
-	}
 	void addEdge(address_t addr, Function* start, Function* end, bool isDirect);
 	void removeAllEdges(Function* start, Function* end);
 	void removeEdge(address_t addr, Function *start, Function* end);
-	Function* getFunction(address_t addr, Module* mod);	//For TypeArmor
 	void generate();		
 	void generateDirectCallGraph();
 	void printCallGraph();

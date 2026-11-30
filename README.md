@@ -14,7 +14,7 @@ Each functional unit in the repository has its own `README.md` detailing archite
 | --- | --- | --- |
 | Analysis Subsystem | [analysis/README.md](analysis/README.md) | High-level architecture and end-to-end static/dynamic analysis data flow. |
 | Core Analysis Engine | [analysis/app/README.md](analysis/app/README.md) | `syspart` & `loops` C++ engine (`testSyspart.cpp`, `syspart`, `ipcallgraph`, `syspartUtility`, `loopanalysis`, `nonreturnAnalysis`, `nss`) and full `-a` mode reference (`1`–`28`, `100`). |
-| Workflow & Helper Scripts | [analysis/app/src/scripts/README.md](analysis/app/src/scripts/README.md) | Scalable syscall pipelines (`compute_syscalls*.sh`), JSON callgraph compressor, BFS reachability, Pin & TypeArmor parsers, `findmain.sh`. |
+| Workflow & Helper Scripts | [analysis/app/src/scripts/README.md](analysis/app/src/scripts/README.md) | Scalable syscall pipelines (`compute_syscalls*.sh`), JSON callgraph compressor, BFS reachability, Pin parser, `findmain.sh`. |
 | Dynamic Library Analysis | [analysis/app/src/dlanalysis/README.md](analysis/app/src/dlanalysis/README.md) | Static `dlopen`/`dlsym` VFA & symbol-to-library matching, Mermaid FCG tracer, and `LD_PRELOAD` / `LD_AUDIT` dynamic tracers. |
 | Serving-Phase Loop Profiler | [analysis/app/src/pintool/README.md](analysis/app/src/pintool/README.md) | Intel Pin tool (`timeofouterloop.cpp`) and server workload scripts (`server_request_scripts/`). |
 | External Tools | [analysis/tools/README.md](analysis/tools/README.md) | Egalito submodule build variants and Intel Pin 3.11 setup. |
@@ -153,7 +153,6 @@ The start function supplied with `-s` is normally `main`. For modes that accept 
 | 5 | Print AICT (Average Indirect Call Target). | None |
 | 6 | Print possible values passed as arguments to a function. | `func_name,register_id` |
 | 7 | Print system call information for one function or all functions. | `func_name` or `*` |
-| 8 | Print system calls after including specified libraries. | `no_of_libs,lib1,lib2,...,libn` |
 | 9 | Print a callgraph containing only indirect edges. | None |
 | 10 | Report whether an indirect call exists on a path, or trace paths back to `main`. | List of functions |
 | 11 | Check whether `func2` is reachable from an instruction in `func1`. | `addr,func1,func2` |
@@ -165,9 +164,6 @@ The start function supplied with `-s` is normally `main`. For modes that accept 
 | 17 | Print the callgraph of a module. | `modulename` |
 | 18 | Print the number of instructions in a function. | `functionname` |
 | 19 | Report whether `fork()` and `pthread()` functions are invoked. | None |
-| 20 | Print all functions from all modules. | None |
-| 21 | Print arguments passed to `dlopen()`. | None |
-| 22 | Print arguments passed to `dlsym()`. | None |
 | 23 | Print the callgraph from start functions listed in a file passed to `-s`. | Start-function file |
 | 24 | Print direct system calls. | None |
 | 25 | Print all functions with their addresses and modules. | None |
@@ -184,7 +180,6 @@ The start function supplied with `-s` is normally `main`. For modes that accept 
 | `-i` | Enable indirect-call-target analysis and FCG refinement. |
 | `-g` | Construct an FCG with direct edges only. Indirect edges are included by default. |
 | `-l` | Enable logging. |
-| `-t PATH` | Enable TypeArmor using the specified TypeArmor output file. |
 | `-h`, `--help` | Print the complete command-line help. |
 
 For the authoritative option list and usage syntax, run `./syspart --help` from `analysis/app`.

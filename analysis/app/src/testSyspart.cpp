@@ -21,8 +21,6 @@ string start_func_file;
 bool funcFlag = false;
 bool isAddr = false;
 bool isFile = false;
-bool typearmorFlag = false;
-string typearmorPath;
 bool icanalysisFlag = false;
 bool log_flag = false;
 bool direct_flag = false;
@@ -61,10 +59,6 @@ static int parse_opt (int key, char *arg, struct argp_state *state)
                    }
                   funcFlag = true;
                   break; 
-        case 't': typearmorFlag = true;
-                  typearmorPath = arg;
-                  
-                  break;
         case 'i': icanalysisFlag = true;
                   
                   break;
@@ -97,7 +91,6 @@ int main(int argc, char *argv[])
     struct argp_option options[] =
         {{0, 'p', "PROG", 0, "The binary program to be analyzed"},
          {0, 's', "STARTFN", 0, "Name or address of the root function of the function call graph (usually main). Address should start with 0x"},
-         {0, 't', "PATH", 0, "To enable typearmor. PATH refers to the path to the typearmor output file"},
          {0, 'i', 0, 0, "To enable indirect call target analysis"},
          {0, 'l', 0, 0, "To enable logging"},
          {0, 'g', 0, 0, "To construct FCG with only direct edges. By default indirect edges are considered"},
@@ -109,7 +102,6 @@ int main(int argc, char *argv[])
       5. Prints AICT (Average Indirect call target) \n \
       6. Prints the possible values of argument passed to a function (args : func_name, register_id) \n \
       7. Prints the system call info of all functions or of a specific function(args : func_name or * (for all fns)) \n  \
-      8. Prints system calls filtered after including specified libraries (args : no_of_libs, lib1, lib2,...,libn) \n \
       9. Prints the callgraph with only indirect edges \n \
       10. If indirect call exists in any path or to trace the path of functions back to main (args : list of functions\n \
       11. If func2 is accessible from instruction with address addr in func1 (args : addr1, func1, func2) \n \
@@ -121,9 +113,6 @@ int main(int argc, char *argv[])
       17. Prints the callgraph of a module (args : modulename) \n \
       18. Prints the number of instructions in a function (args : functionname) \n \
       19. Prints if fork() and pthread() functions are invoked within the application \n \
-      20. Print all functions of all modules \n \
-      21. Prints the arguments to dlopen()  \n \
-      22. Prints the arguments to dlsym() \n \
       23. Prints the callgraph from a set of start functions which are stored in a file and passed as argument to -s option \n \
       24. Prints the direct syscalls \n \
       25. Prints all functions with their addresses and modules \n \
@@ -181,13 +170,11 @@ int main(int argc, char *argv[])
 		 start_func = sp.findFunctionByName(func_name);
 		 sp.setStartFunc(start_func);
 	}
-	if(typearmorFlag)
-		sp.setTypeArmorPath(typearmorPath);
     switch (option)
     {
     case 1:
     {
-        sp.run1(direct_flag, icanalysisFlag, typearmorFlag);
+        sp.run1(direct_flag, icanalysisFlag);
         break;
     }
     case 2:
@@ -217,7 +204,7 @@ int main(int argc, char *argv[])
             cout << "Args(partition_point_address, func_name) required" << endl;
             break;
         }
-        sp.syscallsOfMainLoop(icanalysisFlag, typearmorFlag, part_addr, func_name);
+        sp.syscallsOfMainLoop(icanalysisFlag, part_addr, func_name);
         break;
     }
     case 3:
@@ -229,17 +216,17 @@ int main(int argc, char *argv[])
             break;
         }
         string func_name = option_args.substr(found + 1);
-        sp.run7(direct_flag, icanalysisFlag, typearmorFlag, func_name);
+        sp.run7(direct_flag, icanalysisFlag, func_name);
         break;
     }
     case 4:
     {
-        sp.run5(direct_flag, icanalysisFlag, typearmorFlag);
+        sp.run5(direct_flag, icanalysisFlag);
         break;
     }
     case 5:
     {
-        sp.printAICT(icanalysisFlag, typearmorFlag);
+        sp.printAICT(icanalysisFlag);
         break;
     }
     case 6:
@@ -270,7 +257,7 @@ int main(int argc, char *argv[])
             break;
         }
         int regid = stoi(reg);
-        sp.getArgumentValue(icanalysisFlag, typearmorFlag, func_name, regid, filename);
+        sp.getArgumentValue(icanalysisFlag, func_name, regid, filename);
         break;
     }
     case 7:
@@ -282,30 +269,12 @@ int main(int argc, char *argv[])
             break;
         }
         string func_name = option_args.substr(found + 1);
-        sp.run2(direct_flag, icanalysisFlag, typearmorFlag, func_name);
+        sp.run2(direct_flag, icanalysisFlag, func_name);
         break;
     }
-    case 8:
-    {
-        auto found = option_args.find(',');
-        if (found == string::npos)
-        {
-            cout << "Args(func_name) required" << endl;
-            break;
-        }
-        string lib_path = option_args.substr(found + 1);
-        std::ifstream infile(lib_path);
-        string lib, sym;
-        while (infile >> lib >> sym)
-        {
-            cout << lib << " " << sym << endl;
-        }
-        break;
-    }
-
     case 9:
     {
-        sp.run12(direct_flag, icanalysisFlag, typearmorFlag);
+        sp.run12(direct_flag, icanalysisFlag);
         break;
     }
     case 10:
@@ -319,7 +288,7 @@ int main(int argc, char *argv[])
         string func_name = option_args.substr(found + 1);
         vector<string> funcs;
         funcs.push_back(func_name);
-        sp.run8(direct_flag, icanalysisFlag, typearmorFlag, funcs);
+        sp.run8(direct_flag, icanalysisFlag, funcs);
         break;
     }
     case 11:
@@ -361,7 +330,7 @@ int main(int argc, char *argv[])
             break;
         }
         cout << func_name1 << " " << func_name2 << " " << std::hex << addr << endl;
-        sp.isFunctionReachable(addr, func_name1, func_name2, icanalysisFlag, typearmorFlag);
+        sp.isFunctionReachable(addr, func_name1, func_name2, icanalysisFlag);
         break;
     }
     case 12:
@@ -374,7 +343,7 @@ int main(int argc, char *argv[])
             break;
         }
         string file_name = option_args.substr(found + 1);
-        sp.getSyscallsFromDlsym(direct_flag, icanalysisFlag, typearmorFlag, file_name);
+        sp.getSyscallsFromDlsym(direct_flag, icanalysisFlag, file_name);
         break;
     }
     case 13:
@@ -388,7 +357,7 @@ int main(int argc, char *argv[])
     }
     case 14:
     {
-        sp.run9(direct_flag, icanalysisFlag, typearmorFlag);
+        sp.run9(direct_flag, icanalysisFlag);
         break;
     }
     case 15:
@@ -418,7 +387,7 @@ int main(int argc, char *argv[])
             cout << "Args(startfunc, endfunc) required" << endl;
             break;
         }
-        sp.ifPathExists(start, end, icanalysisFlag, typearmorFlag);
+        sp.ifPathExists(start, end, icanalysisFlag);
         break;
     }
     case 16:
@@ -494,32 +463,17 @@ int main(int argc, char *argv[])
             break;
         }
         string func_name = option_args.substr(found + 1);
-        sp.getPartitionSize(direct_flag, icanalysisFlag, typearmorFlag, func_name);
+        sp.getPartitionSize(direct_flag, icanalysisFlag, func_name);
         break;
     }
     case 19:
         {
-        sp.run6(direct_flag, icanalysisFlag, typearmorFlag);
+        sp.run6(direct_flag, icanalysisFlag);
         break;
         }
-	case 20 :
-	    {
-		sp.printFunctions();
-		break;
-	    }
-	case 21 :
-	    {
-		sp.printDlArgs("dlopen@");
-		break;
-	    }
-	case 22 :
-	    {
-		sp.printDlArgs("dlsym@");
-		break;
-	    }
 	case 23 : 
 	    {
-            	sp.run15(direct_flag, icanalysisFlag, typearmorFlag, 1); //for callgraph
+            	sp.run15(direct_flag, icanalysisFlag, 1); //for callgraph
                 break;
             }
 	case 24 : 
@@ -546,12 +500,12 @@ int main(int argc, char *argv[])
 	    }
 	case 27:
 	    {
-		    sp.run15(direct_flag, icanalysisFlag, typearmorFlag, 2); //for syscalls
+		    sp.run15(direct_flag, icanalysisFlag, 2); //for syscalls
 		    break;
 	    }
 	case 28:
 	    {
-		    sp.run16(direct_flag, icanalysisFlag, typearmorFlag, 2);
+		    sp.run16(direct_flag, icanalysisFlag, 2);
 		    break;
 	    }
     case 100:
@@ -577,7 +531,6 @@ int main(int argc, char *argv[])
         sp.run_fcg_with_argument_resolution(
             direct_flag,
             icanalysisFlag,
-            typearmorFlag,
             func_name1,
             func_name2,
             reg1,

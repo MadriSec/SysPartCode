@@ -373,7 +373,6 @@ void IPCallGraph::printCallGraph() {
     cout << "TOTAL INDIRECT CALL TARGETS " << tot_ic_target << endl;
     cout << "TOTAL GLOBAL AT FUNCTIONS : " << globalATList.size() << endl;
     cout << "TOTAL DIRECT EDGES : " << ndirectedges << endl;
-    cout << "TOTAL INDIRECT CALL TARGETS TYPEARMOR : " << totTypeArmorTarget << endl;
 }
 
 void IPCallGraph::printIndirectEdges() {
@@ -498,134 +497,6 @@ void IPCallGraph::findData() {
     }
 }
 
-Function * IPCallGraph::getFunction(address_t addr, Module * mod) {
-    Function * f = NULL;
-    for (auto module: CIter::children(program)) {
-        if (module -> getName() != mod -> getName())
-            continue;
-        for (auto func: CIter::functions(module)) {
-            if (func -> getAddress() == addr) {
-                f = func;
-                break;
-            }
-        }
-    }
-    return f;
-}
-
-void IPCallGraph::parseTypeArmor() {
-    map < string, Module * > moduleMap;
-    for (auto mod: CIter::children(program)) {
-        string modname = mod -> getName();
-        if (modname.find("executable") != string::npos) {
-            moduleMap["executable"] = mod;
-            continue;
-        }
-        auto pos1 = modname.find("-");
-        if (pos1 == string::npos)
-            continue;
-        auto pos2 = modname.find(".", pos1);
-        if (pos2 == string::npos)
-            pos2 = modname.length();
-
-        auto temp_name = modname.substr(pos1 + 1, pos2 - pos1 - 1);
-        int i;
-        for (i = 0; i < temp_name.length(); i++) {
-            if (isalpha(temp_name[i]))
-                continue;
-            else
-                break;
-        }
-        auto fin_name = temp_name.substr(0, i);
-        moduleMap[fin_name] = mod;
-    }
-    for (auto mp: moduleMap) {
-        LOG(1, "MODULE MAP " << mp.first << " " << (mp.second) -> getName());
-    }
-    ifstream myfile(typeArmorPath);
-    string line;
-    if (myfile.is_open()) {
-        while (getline(myfile, line)) {
-            Module * cur_mod = NULL;
-            Function * cur_fun = NULL;
-            address_t icalladdr;
-            string pos_flag = "reset";
-            string type_flag = "";
-            istringstream ss(line);
-            while (ss) {
-                string word;
-                ss >> word;
-                //cout<<word<<endl;
-                if (pos_flag == "reset") {
-                    pos_flag = "module";
-                    type_flag = word;
-
-                } else if (pos_flag == "module") {
-                    bool found = false;
-                    for (auto mm: moduleMap) {
-                        int i = 0;
-                        for (i = 0; i < word.length(); i++) {
-                            if (isalpha(word[i]))
-                                continue;
-                            else
-                                break;
-                        }
-                        if (i < word.length()) {
-                            word = word.substr(0, i);
-                        }
-                        if (word == mm.first) {
-                            cur_mod = mm.second;
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found)
-                        cur_mod = moduleMap["executable"];
-                    LOG(1, "MMOD" << word << " " << cur_mod -> getName());
-                    pos_flag = "args";
-                } else if (pos_flag == "args") {
-                    if (type_flag == "fnargs") {
-                        address_t addr = (address_t) stol(word, NULL, 16);
-                        cur_fun = getFunction(addr, cur_mod);
-                        pos_flag = "fnargs1";
-                    } else if (type_flag == "icallargs") {
-                        icalladdr = (address_t) stol(word, NULL, 16);
-                        pos_flag = "icallargs1";
-
-                    } else if (type_flag == "nonvoidfn") {
-                        address_t addr = (address_t) stol(word, NULL, 16);
-                        cur_fun = getFunction(addr, cur_mod);
-                        if (cur_fun != NULL) {
-                            nonvoidFn.insert(cur_fun);
-                        }
-                        pos_flag = "end";
-                    } else if (type_flag == "nonvoidicall") {
-                        address_t addr = (address_t) stol(word, NULL, 16);
-                        tuple < address_t, Module * > tup1(addr, cur_mod);
-                        nonvoidIcall.insert(tup1);
-                        pos_flag = "end";
-                    }
-                } else if (pos_flag == "fnargs1") {
-                    int nargs = std::stoi(word);
-                    if (cur_fun != NULL) {
-                        functionNargs[cur_fun] = nargs;
-
-                    }
-                    pos_flag = "end";
-                } else if (pos_flag == "icallargs1") {
-                    int nargs = std::stoi(word);
-                    tuple < address_t, Module * > tup1(icalladdr, cur_mod);
-                    icallNargs[tup1] = nargs;
-                    pos_flag = "end";
-                } else if (pos_flag == "end") {
-                    break;
-                }
-            }
-        }
-    }
-    myfile.close();
-}
-
 set < Function * > IPCallGraph::getFunctionByAddress(address_t addr) {
     set < Function * > func_set;
     for (auto module: CIter::children(program)) {
@@ -637,42 +508,6 @@ set < Function * > IPCallGraph::getFunctionByAddress(address_t addr) {
     }
     return func_set;
 }
-
-/*
-void IPCallGraph::generateIndirectEdges(IPCallGraphNode* n) {
-    const auto& ics = n->getIndirectCallSites();
-    
-    std::unordered_set<IPCallGraphNode*> s = allAT;
-    
-    const std::string n_module = n->getFunction()->getParent()->getParent()->getName();
-
-    auto processIndirectEdge = [&](uint64_t addr) {
-        nicalls++;
-        if(icanalysisFlag && n->isIcallResolved(addr)) {
-            resolvedIcalls++;
-            for(auto& i : n->getIndirectChildren())
-                if(i.first == addr)
-                    totResolvedIcTarget += i.second.size();
-            return;
-        }
-        n->setIcallResolved(addr, false);
-        if(!typeArmorFlag) {
-            n->insertCallTargetSet(addr, false, s);
-            for(auto node_f : s)
-                node_f->insertParent(addr, n, false);
-        } else {
-            generateIndirectEdgesWithTypeArmor(n, addr, s);
-        }
-    };
-
-    for(auto bl : CIter::children(n->getFunction()))
-        for(auto instr : CIter::children(bl)) {
-            auto addr = instr->getAddress();
-            if(ics.count(addr))
-                processIndirectEdge(addr);
-        }
-}
-*/
 
 void IPCallGraph::generateIndirectEdges(IPCallGraphNode * n) {
     const auto& ics = n -> getIndirectCallSitesRef();
@@ -697,15 +532,9 @@ void IPCallGraph::generateIndirectEdges(IPCallGraphNode * n) {
                 }
             }
             n -> setIcallResolved(addr, false);
-
-            if (!typeArmorFlag) //If TypeArmor not enabled
-            {
-                n -> insertSharedIndirectTargetList(addr, allATListPtr);
-                unresolvedIndirectCallSites.emplace_back(addr, n);
-                unresolvedIndirectCallers.insert(n);
-            } else {
-                generateIndirectEdgesWithTypeArmor(n, addr, allAT);
-            }
+            n -> insertSharedIndirectTargetList(addr, allATListPtr);
+            unresolvedIndirectCallSites.emplace_back(addr, n);
+            unresolvedIndirectCallers.insert(n);
         }
     }
 }
@@ -762,69 +591,6 @@ void IPCallGraph::pruneIndirectEdges(IPCallGraphNode * node) {
         // Update the map entry using the ChildListManager
         node -> updateIndirectChildren(addr, s);
     }
-}
-
-void IPCallGraph::generateIndirectEdgesWithTypeArmor(IPCallGraphNode * n, address_t addr, const set < IPCallGraphNode * >& at) {
-    auto module = (Module * ) n -> getFunction() -> getParent() -> getParent();
-
-    bool found = false;
-    int nargs = 0;
-    for (auto ic: icallNargs) {
-        address_t icall_addr;
-        Module * icall_mod;
-        tie(icall_addr, icall_mod) = ic.first;
-        if (icall_addr == addr && icall_mod -> getName() == module -> getName()) {
-            found = true;
-            nargs = ic.second;
-        }
-    }
-
-    if (!found) //Couldn't find nargs for this icall
-    {
-        //LOG(1,"UNRESOLVED TA ICALL "<<std::hex<<addr<<" "<<module->getName());
-        n -> insertSharedIndirectTargetList(addr, allATListPtr);
-        unresolvedIndirectCallSites.emplace_back(addr, n);
-        unresolvedIndirectCallers.insert(n);
-        totTypeArmorTarget += at.size();
-
-        return;
-    }
-    bool nonvoid = false;
-    for (auto nv: nonvoidIcall) {
-        address_t nv_addr;
-        Module * nv_mod;
-        tie(nv_addr, nv_mod) = nv;
-        if (nv_addr == addr && nv_mod -> getName() == module -> getName()) {
-            nonvoid = true;
-            break;
-        }
-    }
-
-    set < IPCallGraphNode * > pruned_set;
-    for (auto atexec: at) {
-        auto nargs_at_iter = functionNargs.find(atexec -> getFunction());
-        if (nargs_at_iter == functionNargs.end()) //Don't have nargs for this function
-        {
-            pruned_set.insert(atexec);
-            continue;
-        }
-        auto nargs_at = nargs_at_iter -> second;
-        if (nargs_at > nargs) //Function expects more args than what is passed through icall
-            continue;
-        if (nonvoid) //Icall is non-void
-        {
-            if (nonvoidFn.count(atexec -> getFunction()) == 0) //Function is void
-                continue;
-        }
-        pruned_set.insert(atexec);
-    }
-    //cout<<"Pruned : "<<std::hex<<addr<<" "<<std::dec<<pruned_set.size()<<" "<<at.size()<<endl;
-    n -> insertCallTargetSet(addr, false, pruned_set);
-    for (auto node_f: pruned_set) {
-        node_f -> insertParent(addr, n, false);
-    }
-    totTypeArmorTarget += pruned_set.size();
-
 }
 
 void IPCallGraph::findDirectEdges(Function *f)
@@ -1834,10 +1600,6 @@ void IPCallGraph::generate() {
     stop = high_resolution_clock::now();
     duration = duration_cast < seconds > (stop - start);
     std::cerr << "Indirect call target resolution:  " << std::dec << duration.count() << " seconds" << endl;
-    if (typeArmorFlag) {
-        parseTypeArmor();
-
-    }
     start = high_resolution_clock::now();
     allAT.clear();
     unresolvedIndirectCallSites.clear();

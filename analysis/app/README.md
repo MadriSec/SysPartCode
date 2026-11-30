@@ -4,7 +4,7 @@ This component builds the two core C++ static analysis executables — **`syspar
 
 ## Subcomponents
 
-- [src/scripts/README.md](src/scripts/README.md) — Scalable syscall pipelines, JSON callgraph serializer, BFS reachability, Pin/TypeArmor parsers.
+- [src/scripts/README.md](src/scripts/README.md) — Scalable syscall pipelines, JSON callgraph serializer, BFS reachability, Pin parser.
 - [src/dlanalysis/README.md](src/dlanalysis/README.md) — Static & dynamic `dlopen()`/`dlsym()` argument resolution.
 - [src/pintool/README.md](src/pintool/README.md) — Intel Pin serving-phase loop profiler and server workload generators.
 
@@ -38,7 +38,6 @@ Parses flags with GNU `argp`, initializes `EgalitoInterface` with shared library
 | `-s` | `STARTFN` | Root function specification (required). Prefix `0x` -> parsed as hex address; prefix `/` -> treated as **absolute path** to a start-function file (used by modes 23 & 27); otherwise treated as a function name. |
 | `-i` | *(none)* | Enables indirect-call refinement: forward dataflow AT pruning + iterative backward VFA indirect-call target resolution. |
 | `-g` | *(none)* | Direct-edges-only FCG (`generateDirectCallGraph()` instead of `generate()`). |
-| `-t` | `PATH` | Enables TypeArmor indirect-call target filtering using parsed output from `parse_typearmor.sh`. |
 | `-l` | *(none)* | Enables Egalito verbose logging. |
 | `-a` | `MODE[,ARG...]` | Selects the analysis mode (required). |
 
@@ -53,11 +52,10 @@ Parses flags with GNU `argp`, initializes `EgalitoInterface` with shared library
 | `5` | *(none)* | `printAICT` | Prints indirect call count, Average Indirect Call Target (overall and application-only), and global AT count. |
 | `6` | `func_name,reg_id` | `getArgumentValue` | Backward interprocedural VFA for physical register `reg_id` at callsites of `func_name` (note: does **not** run `resolveNss`). Prints `FUNC ... CALLINGFN ... CALLINGADDR ...`, `TYPE ... SYM ...`, `END`. |
 | `7` | `func_name` or `*` | `run2` | For a single `func_name`: prints reachable syscall names (one per line). For `*`: prints a JSON object `{ module: { "func@hexaddr": { "direct_syscalls": [...], "reachable_syscalls": [...] } } }`. |
-| `8` | `file_path` | *(inline in `main`)* | **Stub:** Opens `file_path` and echoes whitespace-separated `lib sym` pairs. (Help text describing `no_of_libs,lib1,...` is outdated.) |
 | `9` | *(none)* | `run12` | Prints only indirect edges of the FCG. |
 | `10` | `func_name` | `run8` | Traces direct-parent call paths from `func_name` upward toward `STARTFN`, noting AT functions and indirect-call holders. (Accepts one function name despite help text.) |
 | `11` | `hex_addr,func1,func2` | `isFunctionReachable` | Checks whether `func2` is reachable from instruction `hex_addr` in `func1` (walking forward in CFG and upward through returning non-thread callers). |
-| `12` | `dlsym_file` | `getSyscallsFromDlsym` | Reads 4-column records (`caller_fn callsite_hex_addr sym lib_path`), loads extra libraries via `setup->addExtraLibraries()`, adds symbol/global-struct function pointers as roots and AT functions (with forward-DF pruning), and prints `getSyscallInfo` for every FCG node. Note: hardcodes `icanalysis=false`, `typearmor=false`. |
+| `12` | `dlsym_file` | `getSyscallsFromDlsym` | Reads 4-column records (`caller_fn callsite_hex_addr sym lib_path`), loads extra libraries via `setup->addExtraLibraries()`, adds symbol/global-struct function pointers as roots and AT functions (with forward-DF pruning), and prints `getSyscallInfo` for every FCG node. Note: hardcodes `icanalysis=false`. |
 | `13` | *(none)* | `NonReturnAnalysis::run` | Prints count of non-returning functions before and after SysPart's `NonReturnAnalysis`. |
 | `14` | *(none)* | `run9` | For each function in `globalATList`, follows only direct edges and prints direct syscalls reachable (`syscall \t direct_invoker \t at_func`). |
 | `15` | `startfunc,endfunc` | `ifPathExists` | DFS over the FCG to check whether `endfunc` is reachable from `startfunc`. |
@@ -65,12 +63,9 @@ Parses flags with GNU `argp`, initializes `EgalitoInterface` with shared library
 | `17` | `module_substr` | `findCallGraphOfModule` | Builds FCG rooted at all functions of the matched module (with `icanalysis=true`), prints direct edges, AT list, syscall info, and AT sites. |
 | `18` | `func_name` | `getPartitionSize` | Counts total instructions across `func_name` and all transitively reachable functions. |
 | `19` | *(none)* | `run6` | Reports callers of `fork`/`fork_alias`, `pthread_create`, `pthread_exit`, `pthread_cancel`, plus statically resolved thread start functions. |
-| `20` | *(none)* | `printFunctions` | Lists all functions across all modules: `name hex_addr module`. |
-| `21` | *(none)* | `printDlArgs("dlopen@")` | Intended to print `dlopen` args. **Bug:** See Known Gotchas below; use mode `6` via `run_dlanalysis.sh` instead. |
-| `22` | *(none)* | `printDlArgs("dlsym@")` | Intended to print `dlsym` args. **Bug:** See Known Gotchas below; use mode `6` via `run_dlanalysis.sh` instead. |
 | `23` | *(uses `-s /file`)* | `run15(..., 1)` | Builds FCG from all start functions listed in `-s /abs/path` and prints edges with callsites. |
 | `24` | *(none)* | `printDirectSyscalls` | Scans every function in every module with Egalito's `FindSyscalls` and prints `func hex_addr module syscall_name syscall_num`. |
-| `25` | *(none)* | `printAllFunctions` | Same output format as mode `20` (`name hex_addr module`). |
+| `25` | *(none)* | `printAllFunctions` | Lists all functions across all modules: `name hex_addr module`. |
 | `26` | `func_name_or_0xaddr` | `printDisass` | Dumps Egalito disassembly (`ChunkDumper`) of the specified function. |
 | `27` | *(uses `-s /file`)* | `run15(..., 2)` | Computes union of reachable syscalls from start functions listed in `-s /abs/path` using iterative bitset propagation (`findDerived4()`). |
 | `28` | *(none)* | `run16(..., 2)` | Computes union of reachable syscalls across **all** functions in the binary and its loaded libraries using `findDerived4()`. |
@@ -87,13 +82,11 @@ Parses flags with GNU `argp`, initializes `EgalitoInterface` with shared library
 - **Derived Syscall Propagation:**
   - `findDerivedSyscalls(Function*)` — Reverse DFS from each direct syscall invoker up parent edges; populates `derived_syscalls` and per-child bitsets. Used by modes 2, 3, 7, 12, 14.
   - `findDerived4()` — Iterative fixed-point OR of `bitset<600>` over `nodeMap` until convergence; much faster on large binaries. Used by scalable modes 27 & 28.
-  - *(Legacy/unused)* `findDerivedSyscalls1` and `findDerivedSyscalls3` (`buildSysCallTree`) remain in the file but are not invoked by any CLI mode.
 - **Temporal Partitioning (`syscallsOfMainLoop`, `findSyscallsAccessible`):**
   - Identifies `pthread_create` thread entry functions (`getThreadStartFunction` -> traces 3rd arg `RDX` via `find_thread_function`).
   - Starting at `(func_name, addr)`, collects syscalls from all CFG blocks forward-reachable from `addr`'s block (note: starts from **forward successors** of `start_bl`, not instructions inside `start_bl` itself).
   - If `cur_func->returns()` and `cur_func` is not a thread entry function, pushes every parent callsite `(parent_node, callsite_addr)` onto the worklist so post-return syscalls are included.
   - Unions with `.fini` / `.fini_array` / `.dtors` / `_fini` syscalls.
-- **Unused/Experimental Helpers in `syspart.cpp`:** `run3`, `run4`, `run10`, `run11`, `run13`, `run14`, `find_syscalls_in_thread`, `findReachableCode`, `printAllSections`.
 
 ---
 
@@ -118,8 +111,7 @@ Builds a callsite-aware interprocedural call graph across the executable and all
    - References to a `DataSection*` (skipping `MOV`/`CMP` stores to memory) invoke `parseData()` (precise global-variable bounds when the module has symbols) or `parseDataWithNoSymbols()` (conservative scan of all reachable data sections when stripped).
    - Records `IndirectCallInstruction`, non-jump-table `IndirectJumpInstruction`, and `DataLinkedControlFlowInstruction` as indirect callsites.
 5. **Iterative Backward Indirect-Call Resolution (if `-i`):** Instantiates `SyspartUtility(program, this, 1)` and loops `findIndirectCallTargets()` over `nodeMap` until a fixed point (no new callsites resolved).
-6. **TypeArmor Filtering (if `-t`):** `parseTypeArmor()` loads `fnargs`, `icallargs`, `nonvoidfn`, `nonvoidicall` from `typearmor_parsed.txt`; `generateIndirectEdgesWithTypeArmor()` filters candidate targets where `callee_nargs <= icall_nargs` and void/non-void return matches.
-7. **Fallback Indirect Edges (`generateIndirectEdges`):** Any unresolved indirect callsite receives `allAT` (all `globalATList` nodes), optionally filtered by TypeArmor.
+6. **Fallback Indirect Edges (`generateIndirectEdges`):** Any unresolved indirect callsite receives `allAT` (all `globalATList` nodes).
 
 #### Callgraph Output Format (`printCallGraphWithCallsites`)
 
@@ -186,9 +178,7 @@ Adapted from Brown University's Sysfilter (`NSSFuncsPass : public ChunkPass`). B
 
 1. **`-s` start-function file MUST be an absolute path:** `testSyspart.cpp:52` detects file arguments by `arg[0] == '/'`. Relative paths are treated as function names! Always pass `$(realpath file)` for modes 23 and 27.
 2. **`-s all` pointer-comparison bug:** `testSyspart.cpp:42` writes `if (arg == "all")` (comparing `char*` pointers instead of `strcmp`). It falls through to `findFunctionByName("all") -> NULL`, which happens to be harmless for mode 28 (`run16`) because `run16` does not use `start_func`.
-3. **Modes 21 & 22 (`printDlArgs`) bug:** `testSyspart.cpp` calls `printDlArgs("dlopen@")` and `printDlArgs("dlsym@")`, but `syspart.cpp:2677` checks `if (dlname == "dlopen")` / `else if (dlname == "dlsym")`, leaving `reg` uninitialized. Use mode `6` (`-a 6,<sym>,7` / `-a 6,<sym>,6`) or `src/dlanalysis/static/run_dlanalysis.sh` instead.
-4. **Off-by-one bitset loop in modes 27 & 28:** `syspart.cpp:1621` and `1702` iterate `for (int i = 0; i <= combined.size(); i++)` on `std::bitset<600>` (`i == 600` is out-of-bounds). Keep in mind if running under sanitizers or debugging crashes.
-5. **Mode 5 (`printAICT`) division by zero:** If a binary has 0 indirect calls (overall or in the executable), `sum / n` or `sumapp / napp` will trigger `SIGFPE`.
-6. **Mode 16 & 17 module matching:** Substring search does not `break` on first match, so it analyzes the **last** module whose name contains the substring.
-7. **Mode 12 (`getSyscallsFromDlsym`) PLT bug:** At `syspart.cpp:2936`, inside the `PLTTrampoline` branch, `sym_funcs.push_back(global_fun)` references an out-of-scope/unintended variable (likely meant `plt_target`, which is fixed in the second loop at line 3030).
-8. **`findSyscallsAccessible` starts after `start_bl`:** Mode 2 collects syscalls starting from the CFG successors of the block containing `partition_point_address`, not earlier instructions in that block.
+3. **Mode 5 (`printAICT`) division by zero:** If a binary has 0 indirect calls (overall or in the executable), `sum / n` or `sumapp / napp` will trigger `SIGFPE`.
+4. **Mode 16 & 17 module matching:** Substring search does not `break` on first match, so it analyzes the **last** module whose name contains the substring.
+5. **Mode 12 (`getSyscallsFromDlsym`) PLT bug:** At `syspart.cpp`, inside the `PLTTrampoline` branch, `sym_funcs.push_back(global_fun)` references an out-of-scope/unintended variable (likely meant `plt_target`, which is fixed in the second loop).
+6. **`findSyscallsAccessible` starts after `start_bl`:** Mode 2 collects syscalls starting from the CFG successors of the block containing `partition_point_address`, not earlier instructions in that block.

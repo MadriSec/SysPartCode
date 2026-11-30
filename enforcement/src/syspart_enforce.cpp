@@ -129,7 +129,6 @@ void handleMainLoopInLib()
     ipcallgraph.setProgram(prog);
     ipcallgraph.setRoot(start_func);
     ipcallgraph.setIcanalysis(true);
-    ipcallgraph.setTypeArmor(true);
     ipcallgraph.generate();
     auto ipnode = ipcallgraph.getNode(source_func);
     if(ipnode == NULL)
