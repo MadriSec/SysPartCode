@@ -12,6 +12,7 @@ using namespace std;
 #include "ipcallgraph.h"
 #include "analysis/usedef.h"
 #include "syspartUtility.h"
+#include "cli.h"
 
 
 class Syspart
@@ -50,6 +51,13 @@ class Syspart
 		void setConductorSetup(ConductorSetup *setup);
 	    Function* findFunctionByName(string fname);
 	    Function* findFunctionByAddress(address_t addr);
+	    Function* resolveFunctionSpec(const std::string& spec);
+	    Module* resolveModule(const std::string& name);
+	    bool buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector<Function*>& resolvedRoots);
+	    void writeCallGraphJson(std::ostream& out, const syspart_cli::AnalysisConfig& cfg,
+	                            const std::vector<Function*>& resolvedRoots, bool includeDirectSyscalls);
+	    int runCallgraph(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
+	    int runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
 		void getCallPath(IPCallGraphNode* n, int depth, set<IPCallGraphNode*> *visited, set<Function*> atlist);
 		void printAllFunctions();
 		void ifPathExists(string start,string end, bool icanalysisFlag);
@@ -82,9 +90,6 @@ class Syspart
 
 		//Methods that implement experimental analysis
 		void run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag, string function1, string function2, int reg1, int reg2, char*filename);
-		void run1(bool direct, bool icanalysisFlag);
-		
-		void run2(bool direct, bool icanalysisFlag, string func_name="*");
 		void run5(bool direct, bool icanalysisFlag);
 
 		void run6(bool direct, bool icanalysisFlag);
@@ -99,8 +104,6 @@ class Syspart
 		void getSyscallsFromDlsym(bool direct, bool icanalysisFlag, string file_name);
 		int getNoReturnFnCount();
 		void printDirectSyscalls();
-		void run15(bool direct, bool icanalysisFlag, int option);
 		void printDisass(string fname);
-		void run16(bool direct, bool icanalysisFlag, int option);
 };
 #endif

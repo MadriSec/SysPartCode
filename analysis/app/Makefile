@@ -8,7 +8,7 @@ CLDFLAGS    += -L ../tools/egalito/src/$(BUILDDIR) -legalito \
 
 LOOP_SOURCES 		  = src/loopanalysis.cpp 
 TEST_LOOP_SOURCES	  = src/testLoops.cpp
-SYSPART_SOURCES 	  = src/syspart.cpp src/testSyspart.cpp
+SYSPART_SOURCES 	  = src/syspart.cpp src/cli.cpp src/testSyspart.cpp
 NSS_SOURCES           = src/nss.cpp
 IPCALLGRAPH_SOURCES   = src/ipcallgraph.cpp src/syspartUtility.cpp
 NONRETURN_SOURCES 	  = src/nonreturnAnalysis.cpp

@@ -539,26 +539,25 @@ void IPCallGraph::generateIndirectEdges(IPCallGraphNode * n) {
     }
 }
 
-void IPCallGraph::printCallGraphWithCallsites() {
+void IPCallGraph::printCallGraphWithCallsites(std::ostream& out) {
     auto start = high_resolution_clock::now();
     for (auto n: nodeMap) {
         auto node = n.second;
         auto mod = (n.first) -> getParent() -> getParent() -> getName();
-        for (const auto & c: node -> getDirectChildren()) {
-            auto offset = c.first - (n.first) -> getAddress();
+        for (const auto & c: node -> getDirectChildrenRef()) {
             for (auto nn: * (c.second)) {
-                cout << "DIRECT " << mod << " " << std::hex << c.first << " " << (n.first) -> getName() << " " << nn -> getFunction() -> getAddress() << " " << nn -> getFunction() -> getName() << " " << nn -> getFunction() -> getParent() -> getParent() -> getName() << " " << (n.first) -> getAddress() << endl;
+                out << "DIRECT " << mod << " " << std::hex << c.first << " " << (n.first) -> getName() << " " << nn -> getFunction() -> getAddress() << " " << nn -> getFunction() -> getName() << " " << nn -> getFunction() -> getParent() -> getParent() -> getName() << " " << (n.first) -> getAddress() << '\n';
             }
         }
-        for (const auto & c: node -> getIndirectChildren()) {
+        for (const auto & c: node -> getIndirectChildrenRef()) {
 
             if (node -> isIcallResolved(c.first)) {
                 for (auto nn: * (c.second)) {
-                    cout << "INDIRECT_RESOLVED " << mod << " " << std::hex << c.first << " " << (n.first) -> getName() << " " << nn -> getFunction() -> getAddress() << " " << nn -> getFunction() -> getName() << " " << nn -> getFunction() -> getParent() -> getParent() -> getName() << " " << (n.first) -> getAddress() << endl;
+                    out << "INDIRECT_RESOLVED " << mod << " " << std::hex << c.first << " " << (n.first) -> getName() << " " << nn -> getFunction() -> getAddress() << " " << nn -> getFunction() -> getName() << " " << nn -> getFunction() -> getParent() -> getParent() -> getName() << " " << (n.first) -> getAddress() << '\n';
                 }
             } else {
                 for (auto nn: * (c.second)) {
-                    cout << "INDIRECT " << mod << " " << std::hex << c.first << " " << (n.first) -> getName() << " " << nn -> getFunction() -> getAddress() << " " << nn -> getFunction() -> getName() << " " << nn -> getFunction() -> getParent() -> getParent() -> getName() << " " << (n.first) -> getAddress() << endl;
+                    out << "INDIRECT " << mod << " " << std::hex << c.first << " " << (n.first) -> getName() << " " << nn -> getFunction() -> getAddress() << " " << nn -> getFunction() -> getName() << " " << nn -> getFunction() -> getParent() -> getParent() -> getName() << " " << (n.first) -> getAddress() << '\n';
                 }
             }
         }
