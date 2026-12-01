@@ -33,10 +33,8 @@ class Syspart
 		int partitionSize=0;
 		set<Function*> partitionFns;
 		map<IPCallGraphNode*, SysNode*> syscall_mapping;	//IPCallGraphNode to SysNode mapping (IPCallGraph)
-		map<int, vector<SysNode*>> who_invokes_syscalls;
 		IPCallGraph ip_callgraph;						//Object of IPCallGraph
 		Function *start_func=NULL;
-		string startFuncFile;
 		vector<Function*> finiFuncs;
 		vector<Function*> initFuncs;
 		std::map<int, string> system_calls;
@@ -46,7 +44,6 @@ class Syspart
 	public :
 		//Initialization and general functionalities
 		void setStartFunc(Function *func);
-		void setStartFuncFile(string file);
 		void setProgram(Program *program);
 		void setConductorSetup(ConductorSetup *setup);
 	    Function* findFunctionByName(string fname);
@@ -64,47 +61,30 @@ class Syspart
 	    int runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
 	    int runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
 	    int runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
-		void getCallPath(IPCallGraphNode* n, int depth, set<IPCallGraphNode*> *visited, set<Function*> atlist);
 		void printAllFunctions();
-		void ifPathExists(string start,string end, bool icanalysisFlag);
 		//System call related methods
 		
 		void populateSyscallMap();
 		void populateDefaultSyscalls();
 		bool populateFromHeaders();
 		void findDirectSyscalls();
-		void findDirectSyscallsOfModule(Module* m);
-		void findCallGraphOfModule(Module* m);		
-		void findDerivedSyscalls(Function *func);
 		void findDerived4();
 
-		void getSyscallInfo(Function *func);
 		SysNode* getSysNode(Function *f);
 		set<int> findSyscallsAccessible(address_t addr, Function* f);
 		set<int> getSyscalls(SysNode* sysnode);
 		set<int> getSyscallsofFini();
-		set<int> getSyscallsofInit();
 		bool findFunctionsReachable(address_t addr, Function* func, string end);
 
 		//Thread related functions
 		Function* find_thread_function(Function *f, address_t addr, address_t &thread_start_func);
 		Function* findRegDef(UDState* state, int reg, address_t &thread_start_func);
 		set<Function*> getThreadStartFunction();
-		bool ifForkInvoked();
 
-		//Methods that implement experimental analysis
+		//Deferred inspection helpers
 		void run5(bool direct, bool icanalysisFlag);
-
 		void run6(bool direct, bool icanalysisFlag);
-		
-		void run7(bool direct, bool icanalysisFlag, string fname);
-		void run8(bool direct, bool icanalysisFlag, vector<string> funcs);
-		void run9(bool direct, bool icanalysisFlag);
-		void run12(bool direct, bool icanalysisFlag);
-		void getPartitionSize(bool direct, bool icanalysisFlag, string fname);
-		void printAICT(bool icanalysisFlag);	//Average Indirect Call Target
 		int getNoReturnFnCount();
-		void printDirectSyscalls();
 		void printDisass(string fname);
 };
 #endif
