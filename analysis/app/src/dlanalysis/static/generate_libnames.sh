@@ -1,33 +1,28 @@
 #!/bin/bash
-app=$1
-script_dir=$(dirname "$0")
+set -euo pipefail
+
+script_dir=$(dirname "$(realpath "$0")")
 pathfile="$script_dir/../pathlist.txt"
-file1="$script_dir/../all_libs.txt"
-rm -f $file1
-while IFS= read -r line
-do
-	find "$line" -type f 2>/dev/null | grep '\.so$' >> "$file1"
+out_dir="${2:-$script_dir/..}"
+mkdir -p "$out_dir"
+
+file1="$out_dir/all_libs.txt"
+file2="$out_dir/unique_libs.txt"
+: > "$file1"
+: > "$file2"
+
+while IFS= read -r line; do
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    find "$line" -type f -name '*.so' 2>/dev/null >> "$file1" || true
 done < "$pathfile"
 
-
-
-file2="$script_dir/../unique_libs.txt"
-rm -f $file2
 declare -A fnames
-i=0
-while IFS= read -r line
-do
-	filename=$(basename "$line" 2> /dev/null)
-	exitcode=$?
-	if [ $exitcode == "1" ]
-	then
-		continue
-	fi
-	fnames[$filename]=$line
+while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    filename=$(basename "$line")
+    fnames[$filename]="$line"
 done < "$file1"
 
-for key in "${!fnames[@]}"; 
-	do echo "${fnames[$key]}" >> "$file2"; 
+for key in "${!fnames[@]}"; do
+    echo "${fnames[$key]}" >> "$file2"
 done
-
-

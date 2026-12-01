@@ -420,6 +420,8 @@ def cmd_edges(args):
 def cmd_trace(args):
     cg = load_graph(args.callgraph)
     results = []
+    mermaid_edges = set()
+    mermaid_nodes = set()
 
     for spec in args.funcs:
         fid = cg.resolve_func(spec)
@@ -431,12 +433,12 @@ def cmd_trace(args):
         events = []
 
         # Iterative pre-order DFS to avoid Python RecursionError on deep call chains.
-        # Stack items: ("enter", u, depth) or ("edge", fn_dict, p_id, cs, depth)
+        # Stack items: ("enter", u, depth) or ("edge", fn_dict, u, p_id, cs, depth)
         stack = [("enter", fid, 0)]
         while stack:
             item = stack.pop()
             if item[0] == "edge":
-                _, fn, p_id, cs, depth = item
+                _, fn, u, p_id, cs, depth = item
                 pf = cg.funcs[p_id]
                 events.append({
                     "kind": "direct_edge",
@@ -447,6 +449,9 @@ def cmd_trace(args):
                     "caller_module": pf["module"],
                     "callsite": cs,
                 })
+                mermaid_nodes.add(u)
+                mermaid_nodes.add(p_id)
+                mermaid_edges.add((p_id, u))
                 if p_id not in visited:
                     stack.append(("enter", p_id, depth + 1))
                 continue
@@ -455,22 +460,45 @@ def cmd_trace(args):
             if u in visited:
                 continue
             visited.add(u)
+            mermaid_nodes.add(u)
             fn = cg.funcs[u]
             if cg.has_indirect[u]:
                 events.append({"kind": "indirect_caller", "depth": depth, "func": fn["name"], "module": fn["module"]})
             if u in cg.global_at_set:
                 events.append({"kind": "address_taken", "depth": depth, "func": fn["name"], "module": fn["module"]})
+            if args.stop_at_executable and depth > 0 and "(executable)" in fn["module"]:
+                continue
             parents = cg.direct_parents[u]
             if not parents:
                 events.append({"kind": "no_direct_parent", "depth": depth, "func": fn["name"], "module": fn["module"]})
                 continue
             for p_id, cs in reversed(parents):
-                stack.append(("edge", fn, p_id, cs, depth))
+                stack.append(("edge", fn, u, p_id, cs, depth))
 
         results.append({"query": spec, "function": cg.funcs[fid]["name"], "events": events})
 
     if args.format == "json":
         print(json.dumps(results, indent=2))
+        return
+
+    if args.format == "mermaid":
+        def sanitize(s):
+            return s.replace(" ", "-").replace("@@", "_").replace("(", "").replace(")", "").replace(";", "-")
+
+        by_mod = defaultdict(list)
+        for nid in sorted(mermaid_nodes):
+            by_mod[cg.funcs[nid]["module"]].append(nid)
+
+        print("graph LR")
+        for mod in sorted(by_mod.keys()):
+            mod_id = sanitize(mod)
+            print(f'  subgraph {mod_id}["{mod}"]')
+            for nid in by_mod[mod]:
+                f = cg.funcs[nid]
+                print(f'    n{nid}["{sanitize(f["name"])} ({f["addr"]})"]')
+            print("  end")
+        for p_id, u in sorted(mermaid_edges):
+            print(f"  n{p_id} --> n{u}")
         return
 
     for r in results:
@@ -668,7 +696,9 @@ def build_parser():
     p_trace = sub.add_parser("trace", help="Trace direct-parent call paths upward toward root")
     p_trace.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
     p_trace.add_argument("funcs", nargs="+", help="Function(s) to trace")
-    add_common_out(p_trace)
+    p_trace.add_argument("--stop-at-executable", action="store_true", help="Stop ascending once reaching module-(executable)")
+    p_trace.add_argument("-f", "--format", choices=["text", "json", "mermaid"], default="text")
+    p_trace.add_argument("-o", "--output", help="Write output to file (default: stdout)")
     p_trace.set_defaults(handler=cmd_trace)
 
     # at-syscalls (-a 14)

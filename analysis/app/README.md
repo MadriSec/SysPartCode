@@ -14,13 +14,8 @@ Running `make` in `analysis/app/` produces two binaries in `build_x86_64/` and s
 
 | Binary | Entry Point | Linked Sources | Purpose |
 | --- | --- | --- | --- |
-| `./syspart` | `src/testSyspart.cpp` | `cli.cpp`, `syspart.cpp`, `ipcallgraph.cpp`, `syspartUtility.cpp`, `loopanalysis.cpp`, `nonreturnAnalysis.cpp`, `nss.cpp` | Main static analysis CLI (`callgraph`, `syscalls`, `args`, `partition`). |
+| `./syspart` | `src/testSyspart.cpp` | `cli.cpp`, `syspart.cpp`, `ipcallgraph.cpp`, `syspartUtility.cpp`, `nonreturnAnalysis.cpp`, `nss.cpp` | Main static analysis CLI (`callgraph`, `syscalls`, `args`, `partition`). |
 | `./loops` | `src/testLoops.cpp` | `loopanalysis.cpp` | Detects natural loops across all modules/functions and outputs loop headers, tails, and exit blocks for the Pin profiler. |
-
-### Standalone Files in `analysis/app/`
-
-- `merge_traces.py` — Small ad-hoc Python utility that iterates over regular files in the current directory and writes a `merged_output.txt` (skips line 1, moves line 2 to the end, strips last 2 lines). **Caution:** Line 17 calls `ref_file.writelines(content)` on a file opened in `'r'` mode, which will raise `io.UnsupportedOperation: not writable` if executed as-is.
-- `dlopen_static.txt` — Empty placeholder file.
 
 ---
 
@@ -167,8 +162,6 @@ Each line has 8 whitespace-separated fields:
 <EDGE_TYPE> <caller_module> <callsite_hex> <caller_fn> <callee_hex_addr> <callee_fn> <callee_module> <caller_hex_addr>
 ```
 Where `<EDGE_TYPE>` is `DIRECT`, `INDIRECT`, or `INDIRECT_RESOLVED`.
-
-*(Note: `writeCallgraphToBinaryFile()` / `buildCallgraphFromBinaryFile()` implement an experimental binary serialization format.)*
 
 ---
 

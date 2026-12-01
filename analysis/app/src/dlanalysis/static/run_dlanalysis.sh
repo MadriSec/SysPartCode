@@ -1,51 +1,64 @@
 #!/bin/bash
-#src/dlanalysis/static/run_dlanalysis.sh src/dlanalysis/binaries        
+set -euo pipefail
 
-#BIN_PATH=$1
+if [[ $# -lt 2 || "$1" == "-h" || "$1" == "--help" ]]; then
+    echo "Usage: $0 <binary> <output_dir>" >&2
+    exit $([[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && echo 0 || echo 2)
+fi
+
 script_dir=$(dirname "$(realpath "$0")")
-cd "$script_dir/../../../"
-USE_LOADER=0 make
-cd src/dlanalysis/static
-BINARY=$1
-DLOUT=$2        
+syspart_bin="$script_dir/../../../syspart"
+
+if [[ ! -x "$syspart_bin" ]]; then
+    echo "Error: syspart binary not found at '$syspart_bin' (build analysis/app first)" >&2
+    exit 1
+fi
+
+BINARY=$(realpath "$1")
+DLOUT=$(realpath -m "$2")
+mkdir -p "$DLOUT"
+
 echo "Dlanalysis for ${BINARY}"
 
-resolve_dynsym() {
-	local binary="$1"
-	local default_sym="$2"
-	local base_sym="${default_sym%%@*}"
-	local resolved=""
-	local libc_path=""
+# Single-pass VFA for both dlopen (arg 1 / rdi) and dlsym (arg 2 / rsi)
+"$syspart_bin" args "$BINARY" --dlopen --dlsym --no-nss --format json -o "$DLOUT/dl_args.json"
 
-	# Syspart resolves libc symbols as exported by libc itself, typically with default '@@' versions.
-	libc_path=$(ldd "$binary" 2>/dev/null | awk '/libc\.so/ {print $3; exit}')
-	if [ -n "$libc_path" ] && command -v nm >/dev/null 2>&1; then
-		resolved=$(nm -D "$libc_path" 2>/dev/null | awk -v b="$base_sym" '$NF ~ ("^" b "@@") { print $NF; exit }')
-		if [ -z "$resolved" ]; then
-			resolved=$(nm -D "$libc_path" 2>/dev/null | awk -v b="$base_sym" '$NF ~ ("^" b "@") { print $NF; exit }')
-		fi
-	fi
+python3 - "$DLOUT/dl_args.json" "$DLOUT" <<'PYEOF'
+import json, os, sys
 
-	if [ -n "$resolved" ]; then
-		echo "$resolved"
-	else
-		echo "$default_sym"
-	fi
-}
+data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+outdir = sys.argv[2]
 
-dlopen_default=$(cat "$script_dir/../dlopen.txt")
-dlsym_default=$(cat "$script_dir/../dlsym.txt")
-dlopen=$(resolve_dynsym "$BINARY" "$dlopen_default")
-dlsym=$(resolve_dynsym "$BINARY" "$dlsym_default")
+def format_query(q, raw_path, table_path):
+    with open(raw_path, "w", encoding="utf-8") as rf, open(table_path, "w", encoding="utf-8") as tf:
+        tf.write("==================================================\n")
+        tf.write("Callsite_func\t|\tCallsite_addr\t|\tArgs\n")
+        tf.write("==================================================\n")
+        tf.write(f"No: of callsites : {len(q.get('callsites', []))}\n")
+        for cs in q.get("callsites", []):
+            caller = cs["caller"]
+            addr = cs["callsite"].removeprefix("0x")
+            vals = cs.get("values", [])
+            syms = []
+            for v in vals:
+                if v.get("unknown") or v.get("type") != 1:
+                    syms.append("UNKNOWN")
+                elif "symbol" in v:
+                    syms.append(v["symbol"])
+                else:
+                    syms.append(v.get("desc", "UNKNOWN"))
+            if not syms:
+                syms = ["UNKNOWN"]
+            for s in syms:
+                rf.write(f"FUNC {q['function']} CALLINGFN {caller} CALLINGADDR {addr} SYM {s}\n")
+                tf.write(f"{caller}\t\t{addr}\t\t{s}\n")
 
-"$script_dir/../../../syspart" args "${BINARY}" --dlopen --no-nss -o "$DLOUT/dlopen_static.txt" && echo OK
+queries = data.get("queries", [])
+if len(queries) >= 1:
+    format_query(queries[0], os.path.join(outdir, "dlopen_static.txt"), os.path.join(outdir, "dlopen_args.txt"))
+if len(queries) >= 2:
+    format_query(queries[1], os.path.join(outdir, "dlsym_static.txt"), os.path.join(outdir, "dlsym_args.txt"))
+PYEOF
 
-"$script_dir/../../../syspart" args "${BINARY}" --dlsym --no-nss -o "$DLOUT/dlsym_static.txt" && echo OK
-
-python3 process_result.py "$DLOUT/dlopen_static.txt" "${dlopen}" > "$DLOUT/dlopen_args.txt" && echo OK
-
-python3 process_result.py "$DLOUT/dlsym_static.txt" "${dlsym}" > "$DLOUT/dlsym_args.txt" && echo OK
-
-"$script_dir/generate_libnames.sh" "${BINARY}" && echo OK
-
-"$script_dir/match_libs_with_syms.sh" "$DLOUT/dlsym_args.txt" > "$DLOUT/libraries_matching_syms.txt" && echo OK
+"$script_dir/generate_libnames.sh" "$BINARY" "$DLOUT"
+"$script_dir/match_libs_with_syms.sh" "$DLOUT/dlsym_args.txt" "$DLOUT/unique_libs.txt" > "$DLOUT/libraries_matching_syms.txt"

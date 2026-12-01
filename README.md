@@ -14,7 +14,7 @@ Each functional unit in the repository has its own `README.md` detailing archite
 | --- | --- | --- |
 | Analysis Subsystem | [analysis/README.md](analysis/README.md) | High-level architecture and end-to-end static/dynamic analysis data flow. |
 | Core Analysis Engine | [analysis/app/README.md](analysis/app/README.md) | `syspart` & `loops` C++ engine (`cli`, `testSyspart`, `syspart`, `ipcallgraph`, `syspartUtility`, `loopanalysis`, `nonreturnAnalysis`, `nss`) and subcommand CLI reference. |
-| Workflow & Helper Scripts | [analysis/app/src/scripts/README.md](analysis/app/src/scripts/README.md) | Unified post-processing CLI (`syspart_post.py`), scalable syscall pipelines (`compute_syscalls*.sh`), Pin parser, `findmain.sh`. |
+| Workflow & Helper Scripts | [analysis/app/src/scripts/README.md](analysis/app/src/scripts/README.md) | Unified post-processing CLI (`syspart_post.py`), scalable syscall pipeline (`compute_syscalls.sh`), Pin parser, `findmain.sh`. |
 | Dynamic Library Analysis | [analysis/app/src/dlanalysis/README.md](analysis/app/src/dlanalysis/README.md) | Static `dlopen`/`dlsym` VFA & symbol-to-library matching, Mermaid FCG tracer, and `LD_PRELOAD` / `LD_AUDIT` dynamic tracers. |
 | Serving-Phase Loop Profiler | [analysis/app/src/pintool/README.md](analysis/app/src/pintool/README.md) | Intel Pin tool (`timeofouterloop.cpp`) and server workload scripts (`server_request_scripts/`). |
 | External Tools | [analysis/tools/README.md](analysis/tools/README.md) | Egalito submodule build variants and Intel Pin 3.11 setup. |
@@ -177,23 +177,15 @@ Supported subcommands: `syscalls` (with `--log` shortest-path tracing), `diff`, 
 
 SysPart combines static and dynamic analysis to determine the names of libraries and functions loaded with `dlopen()` and `dlsym()`.
 
-#### Configure `dlopen()` and `dlsym()` names
-
-In the tested Ubuntu 18.04 and libc-2.27 environment, the functions are in `libdl.so` and are named `dlopen@@GLIBC_2.2.5` and `dlsym`. Check the names in your environment and update:
-
-- `analysis/app/src/dlanalysis/dlopen.txt` with the `dlopen` function name.
-- `analysis/app/src/dlanalysis/dlsym.txt` with the `dlsym` function name.
-
 #### Static analysis
 
 ```bash
-cd analysis/app/src/dlanalysis/static
-./run_dlanalysis.sh $BINARY $OUTPUT_DIR
+analysis/app/src/dlanalysis/static/run_dlanalysis.sh $BINARY $OUTPUT_DIR
 ```
 
-`$BINARY` is the binary name and `$OUTPUT_DIR` is the directory where results are stored.
+`$BINARY` is the binary path and `$OUTPUT_DIR` is the directory where results are stored.
 
-This script uses value-flow analysis (VFA). It writes `dlopen_static.txt` and `dlsym_static.txt`. Each line contains the function that invokes `dlopen()` or `dlsym()`, the callsite address, and the resolved argument. For `dlopen()`, the first argument is the shared library name. For `dlsym()`, the second argument is the requested function name.
+This script runs a single-pass value-flow analysis (`syspart args --dlopen --dlsym --no-nss --format json`) that automatically resolves libc's `dlopen`/`dlsym` symbols (no manual symbol configuration needed) and writes `dl_args.json`, `dlopen_static.txt`, `dlsym_static.txt`, `dlopen_args.txt`, and `dlsym_args.txt`. For `dlopen()`, the first argument (`rdi`) is the shared library name; for `dlsym()`, the second argument (`rsi`) is the requested symbol name.
 
 When values flowing into `dlsym()` are resolved but values flowing into `dlopen()` are not, heuristics search for system libraries exporting the resolved symbols. Potential matching libraries are written to `libraries_matching_syms.txt` in the output directory. By default, the search uses the paths listed in `analysis/app/src/dlanalysis/pathlist.txt`; add application-specific library directories to that file when needed.
 

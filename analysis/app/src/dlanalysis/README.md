@@ -6,16 +6,11 @@ This component resolves shared libraries and symbols loaded dynamically at runti
 
 ```text
 dlanalysis/
-├── dlopen.txt                      # Default symbol name for dlopen (e.g. dlopen@@GLIBC_2.2.5)
-├── dlsym.txt                       # Default symbol name for dlsym (e.g. dlsym)
 ├── pathlist.txt                    # Library search directories for heuristic symbol matching
 ├── static/
-│   ├── run_dlanalysis.sh           # Main static DL analysis pipeline
-│   ├── process_result.py           # Parses raw `syspart args` text output into tabular args
+│   ├── run_dlanalysis.sh           # Main single-pass static DL analysis pipeline
 │   ├── generate_libnames.sh        # Enumerates unique *.so files under pathlist.txt
-│   ├── match_libs_with_syms.sh     # Matches resolved dlsym() names against exported symbols
-│   ├── trace_dlopen-dlsym_fcg.py   # Exports Mermaid call-path graph back to dlopen/dlsym
-│   └── find_fcgs_with_dlopen.py    # Standalone helper reading container package lists
+│   └── match_libs_with_syms.sh     # Matches resolved dlsym() names against exported symbols
 └── dynamic/
     ├── fninterposition/            # LD_PRELOAD wrapper (libmydl.so) for dlopen/dlsym
     │   ├── libmydl.c
@@ -32,7 +27,6 @@ dlanalysis/
 
 ## Configuration Files
 
-- **`dlopen.txt` / `dlsym.txt`:** Fallback dynamic symbol names used if `run_dlanalysis.sh` cannot auto-detect versioned `dlopen`/`dlsym` symbols from `libc.so` via `nm -D`.
 - **`pathlist.txt`:** Newline-separated directories scanned by `generate_libnames.sh` (defaults to `/lib/x86_64-linux-gnu`). Add application plugin directories here if `dlopen()` arguments cannot be statically resolved.
 
 ---
@@ -42,28 +36,24 @@ dlanalysis/
 ### Main Pipeline — `run_dlanalysis.sh`
 
 ```bash
-cd analysis/app/src/dlanalysis/static
-./run_dlanalysis.sh <BINARY> <OUTPUT_DIR>
+analysis/app/src/dlanalysis/static/run_dlanalysis.sh <BINARY> <OUTPUT_DIR>
 ```
 
 Step-by-step workflow:
-1. Rebuilds `analysis/app` (`USE_LOADER=0 make`).
-2. Runs `syspart args` (backward interprocedural VFA, `--no-nss`):
-   - `./syspart args <BINARY> --dlopen --no-nss -o <OUTPUT_DIR>/dlopen_static.txt` (auto-resolves libc's `dlopen` symbol and traces arg 1 / `%rdi`).
-   - `./syspart args <BINARY> --dlsym --no-nss -o <OUTPUT_DIR>/dlsym_static.txt` (auto-resolves libc's `dlsym` symbol and traces arg 2 / `%rsi`).
-3. Runs `process_result.py` on both raw outputs to produce `<OUTPUT_DIR>/dlopen_args.txt` and `<OUTPUT_DIR>/dlsym_args.txt` (`Callsite_func | Callsite_addr | Args`, mapping unresolved/non-type-1 results to `UNKNOWN`).
-4. Runs `generate_libnames.sh` -> scans directories in `../pathlist.txt` for `*.so` files and writes `../all_libs.txt` and deduplicated `../unique_libs.txt`.
-5. Runs `match_libs_with_syms.sh` on `dlsym_args.txt`: for every resolved symbol (skipping `UNKNOWN` and `NULL` and the 4-line header), checks each `.so` in `unique_libs.txt` via `readelf -s ... | grep -w "$sym" | grep -v 'UND'` and writes matches (`<caller_func> <callsite_addr> <sym> <lib_path>`) to `<OUTPUT_DIR>/libraries_matching_syms.txt`.
+1. Runs a single-pass backward interprocedural VFA (`./syspart args <BINARY> --dlopen --dlsym --no-nss --format json -o <OUTPUT_DIR>/dl_args.json`), automatically resolving libc's `dlopen` (arg 1 / `%rdi`) and `dlsym` (arg 2 / `%rsi`) symbols.
+2. Extracts `<OUTPUT_DIR>/dlopen_static.txt`, `<OUTPUT_DIR>/dlsym_static.txt`, and tabular `<OUTPUT_DIR>/dlopen_args.txt` / `<OUTPUT_DIR>/dlsym_args.txt` directly from `dl_args.json`.
+3. Runs `generate_libnames.sh` -> scans directories in `../pathlist.txt` for `*.so` files and writes `<OUTPUT_DIR>/all_libs.txt` and deduplicated `<OUTPUT_DIR>/unique_libs.txt`.
+4. Runs `match_libs_with_syms.sh` on `dlsym_args.txt`: for every resolved symbol (skipping `UNKNOWN` and `NULL`), checks each `.so` in `<OUTPUT_DIR>/unique_libs.txt` via `readelf -s` and writes matches (`<caller_func> <callsite_addr> <sym> <lib_path>`) to `<OUTPUT_DIR>/libraries_matching_syms.txt`.
 
 > **Feeding Results Back into SysPart:** The 4-column format of `libraries_matching_syms.txt` (`caller_fn callsite_hex_addr sym lib_path`) can be passed to any FCG-building subcommand via `--dlsym-file <file>`, e.g. `./syspart syscalls <BINARY> --dlsym-file <file>` or `./syspart callgraph <BINARY> --dlsym-file <file>`.
 
-### Auxiliary Scripts in `static/`
+### Visualizing `dlopen`/`dlsym` Call Paths (Mermaid)
 
-- **`trace_dlopen-dlsym_fcg.py`:** Reads `DIRECT ...` lines from a `syspart callgraph --format text` output on `stdin`, performs backward BFS from any callee whose base name (stripping `@@...`) is `dlopen` or `dlsym` until reaching a function in `module-(executable)`, and prints a `mermaid` (`graph LR`) diagram grouped into module subgraphs.
-  ```bash
-  grep -E "^DIRECT" fcg.txt | python3 trace_dlopen-dlsym_fcg.py
-  ```
-- **`find_fcgs_with_dlopen.py`:** Standalone container-environment utility that reads `/var/lib/libsec_tool/container_data/${CONTAINER_NAME}.txt` (`pkg===version` lines) and prints installed packages. Not called by `run_dlanalysis.sh`.
+To render a Mermaid `graph LR` diagram tracing `dlopen` / `dlsym` back to `module-(executable)`, use `syspart_post.py trace`:
+
+```bash
+python3 analysis/app/src/scripts/syspart_post.py trace callgraph.json dlopen dlsym --stop-at-executable -f mermaid
+```
 
 ---
 

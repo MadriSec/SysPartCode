@@ -7,7 +7,7 @@ The `analysis/` directory contains everything needed to statically and dynamical
 | Path | Component | Purpose |
 | --- | --- | --- |
 | [app/](app/README.md) | Core Analysis Engine | Builds `syspart` and `loops` binaries on top of `libegalito.so`; orchestrates callgraph construction, indirect-call refinement, syscall reachability, loop detection, noreturn analysis, and NSS resolution. |
-| [app/src/scripts/](app/src/scripts/README.md) | Workflow & Post-Processing Scripts | Unified offline query CLI (`syspart_post.py`), end-to-end syscall pipelines (`compute_syscalls*.sh`), Pin output parser, and `main` discovery. |
+| [app/src/scripts/](app/src/scripts/README.md) | Workflow & Post-Processing Scripts | Unified offline query CLI (`syspart_post.py`), end-to-end syscall pipeline (`compute_syscalls.sh`), Pin output parser, and `main` discovery. |
 | [app/src/dlanalysis/](app/src/dlanalysis/README.md) | Dynamic Library (`dlopen`/`dlsym`) Analysis | Static value-flow argument resolution, symbol-to-library matching, Mermaid callgraph tracing, and dynamic `LD_PRELOAD` / `LD_AUDIT` tracers. |
 | [app/src/pintool/](app/src/pintool/README.md) | Serving-Phase Loop Profiler | Intel Pin tool (`timeofouterloop.cpp`) and workload generators (`server_request_scripts/`) to identify the dominant serving loop at runtime. |
 | [tools/](tools/README.md) | External Tooling | Egalito binary analysis/rewriting framework (Git submodule) and Intel Pin 3.11 archive. |

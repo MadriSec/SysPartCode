@@ -1,25 +1,22 @@
 #!/bin/bash
-f=$1
+set -euo pipefail
 
-script_dir=$(dirname "$0")
+f="$1"
+script_dir=$(dirname "$(realpath "$0")")
+myfile="${2:-$script_dir/../unique_libs.txt}"
 
-myfile="$script_dir/../unique_libs.txt"
+if [[ ! -f "$myfile" ]]; then
+    exit 0
+fi
 
-tail -n +5 $f | while read -r line; do
-	func=$(echo "$line" | awk '{print $1}')
-	addr=$(echo "$line" | awk '{print $2}')
-	sym=$(echo "$line" | awk '{print $3}')
-	
-	if [ "$sym" != "UNKNOWN" ] && [ "$sym" != "NULL" ]; then 
-		while IFS= read -r line1
-			do
-				b=( $line1 )
-				ln=$(readelf -s "$b" 2> /dev/null | grep -w "$sym" | grep -v 'UND' | wc -l)
-				#echo "line $b $ln"
-				if [ $ln -gt 0 ]
-				then
-					echo "$func $addr $sym $b"
-				fi
-			done < "$myfile"
-	fi
+tail -n +5 "$f" | while read -r func addr sym _rest; do
+    [[ -z "${sym:-}" ]] && continue
+    if [[ "$sym" != "UNKNOWN" && "$sym" != "NULL" ]]; then
+        while IFS= read -r libpath; do
+            [[ -z "$libpath" ]] && continue
+            if readelf -s "$libpath" 2>/dev/null | grep -w "$sym" | grep -qv 'UND'; then
+                echo "$func $addr $sym $libpath"
+            fi
+        done < "$myfile"
+    fi
 done

@@ -41,6 +41,5 @@ cd test
 
 1. **Run from `test/`:** Each `test.sh` uses relative paths (`hello/main`, `../analysis/app/syspart`), so `run_all_tests.sh` and individual `test.sh` scripts must be invoked with `test/` as the current working directory.
 2. **Cached output in `helloDynamic/test.sh`:** `helloDynamic/test.sh` skips running `run_dlanalysis.sh` if `helloDynamic/dlsym_static.txt` already exists. Run `rm -f helloDynamic/*.txt` (or `make clean`) before re-testing changes to `syspart` or `dlanalysis`.
-3. **Side effect of `helloDynamic/test.sh`:** `run_dlanalysis.sh` invokes `USE_LOADER=0 make` inside `analysis/app/`, which will rebuild `syspart` if sources changed.
-4. **Circular Makefile dependency note:** In `test/Makefile`, `all` depends on `run_tests` and `run_tests` depends on `all`; GNU Make drops the circular prerequisite on `all` with a warning and still executes the build + tests.
-5. **Leftover `.out` files:** `make clean` removes `*.txt`, `*.so`, `*.o`, and `main`, but does not remove `hello/hello.out` or `helloIndirect/hello.out` (they are git-ignored by `*.out`).
+3. **Circular Makefile dependency note:** In `test/Makefile`, `all` depends on `run_tests` and `run_tests` depends on `all`; GNU Make drops the circular prerequisite on `all` with a warning and still executes the build + tests.
+4. **Leftover `.out` files:** `make clean` removes `*.txt`, `*.so`, `*.o`, and `main`, but does not remove `hello/hello.out` or `helloIndirect/hello.out` (they are git-ignored by `*.out`).
