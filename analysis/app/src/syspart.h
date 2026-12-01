@@ -22,10 +22,7 @@ class Syspart
 		{
 			Function *func;
     		set<int> direct_syscalls;           //System calls directly invoked by this function
-    		set<int> derived_syscalls;
-    		set<int> all_syscalls;
-    		int color;
-    		std::map<SysNode*,bitset<600>> syscall_info;   //All system calls from the function <Node,bitset>, where node is one among the children
+    		bitset<600> reachable_syscalls;     //All system calls reachable from this function
     		std::map<Instruction *, std::set<unsigned long>> syscallMap;
 		};
 
@@ -34,18 +31,14 @@ class Syspart
 		set<Function*> partitionFns;
 		map<IPCallGraphNode*, SysNode*> syscall_mapping;	//IPCallGraphNode to SysNode mapping (IPCallGraph)
 		IPCallGraph ip_callgraph;						//Object of IPCallGraph
-		Function *start_func=NULL;
 		vector<Function*> finiFuncs;
-		vector<Function*> initFuncs;
 		std::map<int, string> system_calls;
 		Program *program=NULL;
 		ConductorSetup *setup;
 	public :
 		//Initialization and general functionalities
-		void setStartFunc(Function *func);
 		void setProgram(Program *program);
 		void setConductorSetup(ConductorSetup *setup);
-	    Function* findFunctionByName(string fname);
 	    Function* findFunctionByAddress(address_t addr);
 	    Function* resolveFunctionSpec(const std::string& spec, Module* constrainMod = nullptr);
 	    Function* resolveDlPresetFunction(const std::string& baseName);
@@ -60,7 +53,6 @@ class Syspart
 	    int runSyscalls(const syspart_cli::AnalysisConfig& cfg);
 	    int runArgs(const syspart_cli::AnalysisConfig& cfg);
 	    int runPartition(const syspart_cli::AnalysisConfig& cfg);
-		void printAllFunctions();
 		//System call related methods
 		
 		void populateSyscallMap();
@@ -81,11 +73,5 @@ class Syspart
 		Function* find_thread_function(Function *f, address_t addr, address_t &thread_start_func);
 		Function* findRegDef(UDState* state, int reg, address_t &thread_start_func);
 		set<Function*> getThreadStartFunction();
-
-		//Deferred inspection helpers
-		void run5(bool direct, bool icanalysisFlag);
-		void run6(bool direct, bool icanalysisFlag);
-		int getNoReturnFnCount();
-		void printDisass(string fname);
 };
 #endif

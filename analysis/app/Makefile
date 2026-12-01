@@ -12,7 +12,6 @@ SYSPART_SOURCES 	  = src/syspart.cpp src/cli.cpp src/testSyspart.cpp
 NSS_SOURCES           = src/nss.cpp
 IPCALLGRAPH_SOURCES   = src/ipcallgraph.cpp src/syspartUtility.cpp
 NONRETURN_SOURCES 	  = src/nonreturnAnalysis.cpp
-SYSPART_UTILITY_SOURCES = src/syspartUtility.cpp
 
 exe-filename = $(foreach s,$1,$(BUILDDIR)$(dir $s)$(basename $(notdir $s)))
 obj-filename = $(foreach s,$1,$(BUILDDIR)$(dir $s)$(basename $(notdir $s)).o)
@@ -21,7 +20,7 @@ dep-filename = $(foreach s,$1,$(BUILDDIR)$(dir $s)$(basename $(notdir $s)).d)
 ETLOOP_SOURCES = $(TEST_LOOP_SOURCES) $(LOOP_SOURCES)
 ETLOOP_OBJECTS = $(call obj-filename,$(ETLOOP_SOURCES))
 
-ETSYSPART_SOURCES = $(SYSPART_SOURCES) $(IPCALLGRAPH_SOURCES) $(LOOP_SOURCES) $(NONRETURN_SOURCES) $(SYSPART_UTILITY_SOURCES) $(NSS_SOURCES)
+ETSYSPART_SOURCES = $(SYSPART_SOURCES) $(IPCALLGRAPH_SOURCES) $(NONRETURN_SOURCES) $(NSS_SOURCES)
 ETSYSPART_OBJECTS = $(call obj-filename, $(ETSYSPART_SOURCES))
 
 ALL_SOURCES = $(sort $(ETLOOP_SOURCES) $(ETSYSPART_SOURCES))

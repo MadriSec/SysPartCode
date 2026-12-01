@@ -236,6 +236,147 @@ void reportUnknownOption(int argc, char* argv[], const char* progName, const cha
     std::cerr << "Run '" << progName << " " << subcmd << " --help' for usage.\n";
 }
 
+struct CommonOptState {
+    bool rootExplicit = false;
+    bool indirectExplicit = false;
+    bool noNssExplicit = false;
+    bool formatExplicit = false;
+    bool cgFormatExplicit = false;
+    bool noJsonSyscallsExplicit = false;
+};
+
+enum class CommonOptResult { NotHandled, Handled, Error };
+
+bool requireNonEmpty(const char* flagName, const char* val) {
+    if (val == nullptr || val[0] == '\0') {
+        std::cerr << "Error: " << flagName << " requires a non-empty value\n";
+        return false;
+    }
+    return true;
+}
+
+CommonOptResult handleCommonOption(int opt, AnalysisConfig& cfg, CommonOptState& st) {
+    switch (opt) {
+        case 's':
+            if (!requireNonEmpty("--entry", optarg)) return CommonOptResult::Error;
+            if (!setRootMode(cfg.rootMode, st.rootExplicit, RootMode::Entries, "--entry"))
+                return CommonOptResult::Error;
+            cfg.entries.emplace_back(optarg);
+            return CommonOptResult::Handled;
+        case OPT_ENTRY_FILE:
+            if (!requireNonEmpty("--entry-file", optarg)) return CommonOptResult::Error;
+            if (!setRootMode(cfg.rootMode, st.rootExplicit, RootMode::EntryFile, "--entry-file"))
+                return CommonOptResult::Error;
+            cfg.entryFile = optarg;
+            return CommonOptResult::Handled;
+        case OPT_ALL_ENTRIES:
+            if (!setRootMode(cfg.rootMode, st.rootExplicit, RootMode::AllEntries, "--all-entries"))
+                return CommonOptResult::Error;
+            return CommonOptResult::Handled;
+        case OPT_MODULE:
+            if (!requireNonEmpty("--module", optarg)) return CommonOptResult::Error;
+            if (!setRootMode(cfg.rootMode, st.rootExplicit, RootMode::Module, "--module"))
+                return CommonOptResult::Error;
+            cfg.moduleName = optarg;
+            return CommonOptResult::Handled;
+        case OPT_INDIRECT: {
+            IndirectMode mode;
+            if (!parseIndirectMode(optarg, mode)) {
+                std::cerr << "Error: invalid --indirect value '" << optarg
+                          << "' (expected: refine, at, none)\n";
+                return CommonOptResult::Error;
+            }
+            if (!setIndirectMode(cfg.indirectMode, st.indirectExplicit, mode, "--indirect"))
+                return CommonOptResult::Error;
+            return CommonOptResult::Handled;
+        }
+        case 'i':
+            if (!setIndirectMode(cfg.indirectMode, st.indirectExplicit, IndirectMode::Refine, "-i/--refine"))
+                return CommonOptResult::Error;
+            return CommonOptResult::Handled;
+        case 'g':
+            if (!setIndirectMode(cfg.indirectMode, st.indirectExplicit, IndirectMode::None, "-g/--direct-only"))
+                return CommonOptResult::Error;
+            return CommonOptResult::Handled;
+        case OPT_NO_NSS:
+            cfg.resolveNss = false;
+            st.noNssExplicit = true;
+            return CommonOptResult::Handled;
+        case OPT_DLSYM_FILE:
+            if (!requireNonEmpty("--dlsym-file", optarg)) return CommonOptResult::Error;
+            cfg.dlsymFile = optarg;
+            return CommonOptResult::Handled;
+        case 'f':
+            if (!parseOutputFormat(optarg, cfg.format)) {
+                std::cerr << "Error: invalid --format value '" << optarg
+                          << "' (expected: json, text)\n";
+                return CommonOptResult::Error;
+            }
+            st.formatExplicit = true;
+            return CommonOptResult::Handled;
+        case 'o':
+            if (!requireNonEmpty("--output", optarg)) return CommonOptResult::Error;
+            cfg.outputPath = (std::strcmp(optarg, "-") == 0) ? "" : optarg;
+            return CommonOptResult::Handled;
+        case OPT_SAVE_CALLGRAPH:
+            if (!requireNonEmpty("--save-callgraph", optarg)) return CommonOptResult::Error;
+            cfg.saveCallgraphPath = optarg;
+            return CommonOptResult::Handled;
+        case OPT_CALLGRAPH_FORMAT:
+            if (!parseOutputFormat(optarg, cfg.saveCallgraphFormat)) {
+                std::cerr << "Error: invalid --callgraph-format value '" << optarg
+                          << "' (expected: json, text)\n";
+                return CommonOptResult::Error;
+            }
+            st.cgFormatExplicit = true;
+            return CommonOptResult::Handled;
+        case OPT_NO_JSON_SYSCALLS:
+            cfg.saveCallgraphDirectSyscalls = false;
+            st.noJsonSyscallsExplicit = true;
+            return CommonOptResult::Handled;
+        case 'v':
+            cfg.verbose = true;
+            return CommonOptResult::Handled;
+        default:
+            return CommonOptResult::NotHandled;
+    }
+}
+
+bool parseBinaryPositional(int argc, char* argv[], const char* progName, const char* subcmd, CliParseResult& res) {
+    if (optind >= argc) {
+        std::cerr << "Error: missing required <binary> argument\n"
+                  << "Run '" << progName << " " << subcmd << " --help' for usage.\n";
+        res.exitCode = 2;
+        return false;
+    }
+    if (optind + 1 < argc) {
+        std::cerr << "Error: unexpected extra argument '" << argv[optind + 1] << "'\n"
+                  << "Run '" << progName << " " << subcmd << " --help' for usage.\n";
+        res.exitCode = 2;
+        return false;
+    }
+    res.config.binary = argv[optind];
+    return true;
+}
+
+bool validateReadableInputs(CliParseResult& res) {
+    if (!validateBinaryReadable(res.config.binary)) {
+        res.exitCode = 1;
+        return false;
+    }
+    if (res.config.rootMode == RootMode::EntryFile &&
+        !validateInputFileReadable(res.config.entryFile, "entry file")) {
+        res.exitCode = 1;
+        return false;
+    }
+    if (!res.config.dlsymFile.empty() &&
+        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
+        res.exitCode = 1;
+        return false;
+    }
+    return true;
+}
+
 CliParseResult parseCallgraph(int argc, char* argv[], const char* progName) {
     CliParseResult res;
     res.config.command = Command::Callgraph;
@@ -259,95 +400,22 @@ CliParseResult parseCallgraph(int argc, char* argv[], const char* progName) {
         {nullptr,        0,                 nullptr, 0}
     };
 
-    bool rootExplicit = false;
-    bool indirectExplicit = false;
-
+    CommonOptState st;
     optind = 1;
     opterr = 0;
     int opt = 0;
     while ((opt = getopt_long(argc, argv, "s:igf:o:vh", longOpts, nullptr)) != -1) {
+        auto cr = handleCommonOption(opt, res.config, st);
+        if (cr == CommonOptResult::Handled) continue;
+        if (cr == CommonOptResult::Error) { res.exitCode = 2; return res; }
         switch (opt) {
-            case 's':
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Entries, "--entry")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entries.emplace_back(optarg);
-                break;
-            case OPT_ENTRY_FILE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::EntryFile, "--entry-file")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entryFile = optarg;
-                break;
-            case OPT_ALL_ENTRIES:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::AllEntries, "--all-entries")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_MODULE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Module, "--module")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.moduleName = optarg;
-                break;
-            case OPT_INDIRECT: {
-                IndirectMode mode;
-                if (!parseIndirectMode(optarg, mode)) {
-                    std::cerr << "Error: invalid --indirect value '" << optarg
-                              << "' (expected: refine, at, none)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, mode, "--indirect")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            }
-            case 'i':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::Refine, "-i/--refine")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case 'g':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::None, "-g/--direct-only")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_NO_NSS:
-                res.config.resolveNss = false;
-                break;
-            case OPT_DLSYM_FILE:
-                res.config.dlsymFile = optarg;
-                break;
-            case 'f':
-                if (!parseOutputFormat(optarg, res.config.format)) {
-                    std::cerr << "Error: invalid --format value '" << optarg
-                              << "' (expected: json, text)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case 'o':
-                res.config.outputPath = (std::strcmp(optarg, "-") == 0) ? "" : optarg;
-                break;
             case OPT_NO_SYSCALLS:
                 res.config.includeDirectSyscalls = false;
-                break;
-            case 'v':
-                res.config.verbose = true;
                 break;
             case 'h':
                 printCallgraphHelp(progName);
                 res.exitCode = 0;
                 return res;
-            case '?':
             default:
                 reportUnknownOption(argc, argv, progName, "callgraph");
                 res.exitCode = 2;
@@ -355,35 +423,8 @@ CliParseResult parseCallgraph(int argc, char* argv[], const char* progName) {
         }
     }
 
-    if (optind >= argc) {
-        std::cerr << "Error: missing required <binary> argument\n"
-                  << "Run '" << progName << " callgraph --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
-    if (optind + 1 < argc) {
-        std::cerr << "Error: unexpected extra argument '" << argv[optind + 1] << "'\n"
-                  << "Run '" << progName << " callgraph --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
-
-    res.config.binary = argv[optind];
-    if (!validateBinaryReadable(res.config.binary)) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (res.config.rootMode == RootMode::EntryFile &&
-        !validateInputFileReadable(res.config.entryFile, "entry file")) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (!res.config.dlsymFile.empty() &&
-        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
-        res.exitCode = 1;
-        return res;
-    }
-
+    if (!parseBinaryPositional(argc, argv, progName, "callgraph", res)) return res;
+    if (!validateReadableInputs(res)) return res;
     res.shouldRun = true;
     return res;
 }
@@ -416,78 +457,15 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
         {nullptr,             0,                 nullptr, 0}
     };
 
-    bool rootExplicit = false;
-    bool indirectExplicit = false;
-    bool formatExplicit = false;
-    bool noNssExplicit = false;
-    bool cgFormatExplicit = false;
-    bool noJsonSyscallsExplicit = false;
-
+    CommonOptState st;
     optind = 1;
     opterr = 0;
     int opt = 0;
     while ((opt = getopt_long(argc, argv, "s:igf:o:vh", longOpts, nullptr)) != -1) {
+        auto cr = handleCommonOption(opt, res.config, st);
+        if (cr == CommonOptResult::Handled) continue;
+        if (cr == CommonOptResult::Error) { res.exitCode = 2; return res; }
         switch (opt) {
-            case 's':
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Entries, "--entry")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entries.emplace_back(optarg);
-                break;
-            case OPT_ENTRY_FILE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::EntryFile, "--entry-file")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entryFile = optarg;
-                break;
-            case OPT_ALL_ENTRIES:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::AllEntries, "--all-entries")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_MODULE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Module, "--module")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.moduleName = optarg;
-                break;
-            case OPT_INDIRECT: {
-                IndirectMode mode;
-                if (!parseIndirectMode(optarg, mode)) {
-                    std::cerr << "Error: invalid --indirect value '" << optarg
-                              << "' (expected: refine, at, none)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, mode, "--indirect")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            }
-            case 'i':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::Refine, "-i/--refine")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case 'g':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::None, "-g/--direct-only")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_NO_NSS:
-                res.config.resolveNss = false;
-                noNssExplicit = true;
-                break;
-            case OPT_DLSYM_FILE:
-                res.config.dlsymFile = optarg;
-                break;
             case OPT_SCOPE:
                 if (!parseSyscallScope(optarg, res.config.syscallScope)) {
                     std::cerr << "Error: invalid --scope value '" << optarg
@@ -497,47 +475,16 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
                 }
                 break;
             case OPT_FUNC:
+                if (!requireNonEmpty("--func", optarg)) { res.exitCode = 2; return res; }
                 res.config.queryFuncs.emplace_back(optarg);
                 break;
             case OPT_PER_FUNCTION:
                 res.config.perFunction = true;
                 break;
-            case 'f':
-                if (!parseOutputFormat(optarg, res.config.format)) {
-                    std::cerr << "Error: invalid --format value '" << optarg
-                              << "' (expected: text, json)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                formatExplicit = true;
-                break;
-            case 'o':
-                res.config.outputPath = (std::strcmp(optarg, "-") == 0) ? "" : optarg;
-                break;
-            case OPT_SAVE_CALLGRAPH:
-                res.config.saveCallgraphPath = optarg;
-                break;
-            case OPT_CALLGRAPH_FORMAT:
-                if (!parseOutputFormat(optarg, res.config.saveCallgraphFormat)) {
-                    std::cerr << "Error: invalid --callgraph-format value '" << optarg
-                              << "' (expected: json, text)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                cgFormatExplicit = true;
-                break;
-            case OPT_NO_JSON_SYSCALLS:
-                res.config.saveCallgraphDirectSyscalls = false;
-                noJsonSyscallsExplicit = true;
-                break;
-            case 'v':
-                res.config.verbose = true;
-                break;
             case 'h':
                 printSyscallsHelp(progName);
                 res.exitCode = 0;
                 return res;
-            case '?':
             default:
                 reportUnknownOption(argc, argv, progName, "syscalls");
                 res.exitCode = 2;
@@ -545,18 +492,7 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
         }
     }
 
-    if (optind >= argc) {
-        std::cerr << "Error: missing required <binary> argument\n"
-                  << "Run '" << progName << " syscalls --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
-    if (optind + 1 < argc) {
-        std::cerr << "Error: unexpected extra argument '" << argv[optind + 1] << "'\n"
-                  << "Run '" << progName << " syscalls --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
+    if (!parseBinaryPositional(argc, argv, progName, "syscalls", res)) return res;
 
     if (res.config.perFunction && !res.config.queryFuncs.empty()) {
         std::cerr << "Error: --per-function cannot be combined with --func\n";
@@ -564,7 +500,7 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
         return res;
     }
     if (res.config.perFunction) {
-        if (formatExplicit && res.config.format != OutputFormat::Json) {
+        if (st.formatExplicit && res.config.format != OutputFormat::Json) {
             std::cerr << "Error: --per-function requires JSON format\n";
             res.exitCode = 2;
             return res;
@@ -578,38 +514,23 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
             res.exitCode = 2;
             return res;
         }
-        if (rootExplicit && res.config.rootMode != RootMode::Module) {
+        if (st.rootExplicit && res.config.rootMode != RootMode::Module) {
             std::cerr << "Error: --entry, --entry-file, and --all-entries are not valid with --scope direct\n";
             res.exitCode = 2;
             return res;
         }
-        if (indirectExplicit || noNssExplicit || !res.config.dlsymFile.empty() ||
-            !res.config.saveCallgraphPath.empty() || cgFormatExplicit || noJsonSyscallsExplicit) {
+        if (st.indirectExplicit || st.noNssExplicit || !res.config.dlsymFile.empty() ||
+            !res.config.saveCallgraphPath.empty() || st.cgFormatExplicit || st.noJsonSyscallsExplicit) {
             std::cerr << "Error: FCG options (--indirect/-i/-g, --no-nss, --dlsym-file, --save-callgraph) are not valid with --scope direct\n";
             res.exitCode = 2;
             return res;
         }
-    } else if (!validateSaveCallgraphOptions(res.config, cgFormatExplicit, noJsonSyscallsExplicit)) {
+    } else if (!validateSaveCallgraphOptions(res.config, st.cgFormatExplicit, st.noJsonSyscallsExplicit)) {
         res.exitCode = 2;
         return res;
     }
 
-    res.config.binary = argv[optind];
-    if (!validateBinaryReadable(res.config.binary)) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (res.config.rootMode == RootMode::EntryFile &&
-        !validateInputFileReadable(res.config.entryFile, "entry file")) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (!res.config.dlsymFile.empty() &&
-        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
-        res.exitCode = 1;
-        return res;
-    }
-
+    if (!validateReadableInputs(res)) return res;
     res.shouldRun = true;
     return res;
 }
@@ -644,10 +565,7 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
         {nullptr,             0,                 nullptr, 0}
     };
 
-    bool rootExplicit = false;
-    bool indirectExplicit = false;
-    bool cgFormatExplicit = false;
-    bool noJsonSyscallsExplicit = false;
+    CommonOptState st;
     std::string singleFunc;
     std::string singleArg;
 
@@ -655,67 +573,12 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
     opterr = 0;
     int opt = 0;
     while ((opt = getopt_long(argc, argv, "s:igf:o:vh", longOpts, nullptr)) != -1) {
+        auto cr = handleCommonOption(opt, res.config, st);
+        if (cr == CommonOptResult::Handled) continue;
+        if (cr == CommonOptResult::Error) { res.exitCode = 2; return res; }
         switch (opt) {
-            case 's':
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Entries, "--entry")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entries.emplace_back(optarg);
-                break;
-            case OPT_ENTRY_FILE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::EntryFile, "--entry-file")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entryFile = optarg;
-                break;
-            case OPT_ALL_ENTRIES:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::AllEntries, "--all-entries")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_MODULE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Module, "--module")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.moduleName = optarg;
-                break;
-            case OPT_INDIRECT: {
-                IndirectMode mode;
-                if (!parseIndirectMode(optarg, mode)) {
-                    std::cerr << "Error: invalid --indirect value '" << optarg
-                              << "' (expected: refine, at, none)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, mode, "--indirect")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            }
-            case 'i':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::Refine, "-i/--refine")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case 'g':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::None, "-g/--direct-only")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_NO_NSS:
-                res.config.resolveNss = false;
-                break;
-            case OPT_DLSYM_FILE:
-                res.config.dlsymFile = optarg;
-                break;
             case OPT_FUNC:
+                if (!requireNonEmpty("--func", optarg)) { res.exitCode = 2; return res; }
                 if (!singleFunc.empty()) {
                     std::cerr << "Error: multiple --func options; use repeatable --query <fn>:<arg> for multiple queries\n";
                     res.exitCode = 2;
@@ -724,6 +587,7 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
                 singleFunc = optarg;
                 break;
             case OPT_ARG:
+                if (!requireNonEmpty("--arg", optarg)) { res.exitCode = 2; return res; }
                 if (!singleArg.empty()) {
                     std::cerr << "Error: multiple --arg options; use repeatable --query <fn>:<arg> for multiple queries\n";
                     res.exitCode = 2;
@@ -758,41 +622,10 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
                 res.config.argQueries.push_back(q);
                 break;
             }
-            case 'f':
-                if (!parseOutputFormat(optarg, res.config.format)) {
-                    std::cerr << "Error: invalid --format value '" << optarg
-                              << "' (expected: text, json)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case 'o':
-                res.config.outputPath = (std::strcmp(optarg, "-") == 0) ? "" : optarg;
-                break;
-            case OPT_SAVE_CALLGRAPH:
-                res.config.saveCallgraphPath = optarg;
-                break;
-            case OPT_CALLGRAPH_FORMAT:
-                if (!parseOutputFormat(optarg, res.config.saveCallgraphFormat)) {
-                    std::cerr << "Error: invalid --callgraph-format value '" << optarg
-                              << "' (expected: json, text)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                cgFormatExplicit = true;
-                break;
-            case OPT_NO_JSON_SYSCALLS:
-                res.config.saveCallgraphDirectSyscalls = false;
-                noJsonSyscallsExplicit = true;
-                break;
-            case 'v':
-                res.config.verbose = true;
-                break;
             case 'h':
                 printArgsHelp(progName);
                 res.exitCode = 0;
                 return res;
-            case '?':
             default:
                 reportUnknownOption(argc, argv, progName, "args");
                 res.exitCode = 2;
@@ -800,18 +633,7 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
         }
     }
 
-    if (optind >= argc) {
-        std::cerr << "Error: missing required <binary> argument\n"
-                  << "Run '" << progName << " args --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
-    if (optind + 1 < argc) {
-        std::cerr << "Error: unexpected extra argument '" << argv[optind + 1] << "'\n"
-                  << "Run '" << progName << " args --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
+    if (!parseBinaryPositional(argc, argv, progName, "args", res)) return res;
 
     if (!singleFunc.empty() || !singleArg.empty()) {
         if (singleFunc.empty() || singleArg.empty()) {
@@ -837,27 +659,12 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
         return res;
     }
 
-    if (!validateSaveCallgraphOptions(res.config, cgFormatExplicit, noJsonSyscallsExplicit)) {
+    if (!validateSaveCallgraphOptions(res.config, st.cgFormatExplicit, st.noJsonSyscallsExplicit)) {
         res.exitCode = 2;
         return res;
     }
 
-    res.config.binary = argv[optind];
-    if (!validateBinaryReadable(res.config.binary)) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (res.config.rootMode == RootMode::EntryFile &&
-        !validateInputFileReadable(res.config.entryFile, "entry file")) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (!res.config.dlsymFile.empty() &&
-        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
-        res.exitCode = 1;
-        return res;
-    }
-
+    if (!validateReadableInputs(res)) return res;
     res.shouldRun = true;
     return res;
 }
@@ -890,81 +697,22 @@ CliParseResult parsePartition(int argc, char* argv[], const char* progName) {
         {nullptr,             0,                 nullptr, 0}
     };
 
-    bool rootExplicit = false;
-    bool indirectExplicit = false;
-    bool cgFormatExplicit = false;
-    bool noJsonSyscallsExplicit = false;
+    CommonOptState st;
     bool addrExplicit = false;
 
     optind = 1;
     opterr = 0;
     int opt = 0;
     while ((opt = getopt_long(argc, argv, "s:igf:o:vh", longOpts, nullptr)) != -1) {
+        auto cr = handleCommonOption(opt, res.config, st);
+        if (cr == CommonOptResult::Handled) continue;
+        if (cr == CommonOptResult::Error) { res.exitCode = 2; return res; }
         switch (opt) {
-            case 's':
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Entries, "--entry")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entries.emplace_back(optarg);
-                break;
-            case OPT_ENTRY_FILE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::EntryFile, "--entry-file")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.entryFile = optarg;
-                break;
-            case OPT_ALL_ENTRIES:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::AllEntries, "--all-entries")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_MODULE:
-                if (!setRootMode(res.config.rootMode, rootExplicit, RootMode::Module, "--module")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                res.config.moduleName = optarg;
-                break;
-            case OPT_INDIRECT: {
-                IndirectMode mode;
-                if (!parseIndirectMode(optarg, mode)) {
-                    std::cerr << "Error: invalid --indirect value '" << optarg
-                              << "' (expected: refine, at, none)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, mode, "--indirect")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            }
-            case 'i':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::Refine, "-i/--refine")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case 'g':
-                if (!setIndirectMode(res.config.indirectMode, indirectExplicit, IndirectMode::None, "-g/--direct-only")) {
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case OPT_NO_NSS:
-                res.config.resolveNss = false;
-                break;
-            case OPT_DLSYM_FILE:
-                res.config.dlsymFile = optarg;
-                break;
             case OPT_FUNC:
+                if (!requireNonEmpty("--func", optarg)) { res.exitCode = 2; return res; }
                 res.config.partitionFunc = optarg;
                 break;
             case OPT_ADDR:
-                res.config.partitionAddrStr = optarg;
                 if (!parseHexAddress(optarg, res.config.partitionAddr)) {
                     std::cerr << "Error: invalid --addr hex address '" << optarg << "'\n";
                     res.exitCode = 2;
@@ -973,43 +721,13 @@ CliParseResult parsePartition(int argc, char* argv[], const char* progName) {
                 addrExplicit = true;
                 break;
             case OPT_REACHABLE_TO:
+                if (!requireNonEmpty("--reachable-to", optarg)) { res.exitCode = 2; return res; }
                 res.config.reachableToFunc = optarg;
-                break;
-            case 'f':
-                if (!parseOutputFormat(optarg, res.config.format)) {
-                    std::cerr << "Error: invalid --format value '" << optarg
-                              << "' (expected: json, text)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                break;
-            case 'o':
-                res.config.outputPath = (std::strcmp(optarg, "-") == 0) ? "" : optarg;
-                break;
-            case OPT_SAVE_CALLGRAPH:
-                res.config.saveCallgraphPath = optarg;
-                break;
-            case OPT_CALLGRAPH_FORMAT:
-                if (!parseOutputFormat(optarg, res.config.saveCallgraphFormat)) {
-                    std::cerr << "Error: invalid --callgraph-format value '" << optarg
-                              << "' (expected: json, text)\n";
-                    res.exitCode = 2;
-                    return res;
-                }
-                cgFormatExplicit = true;
-                break;
-            case OPT_NO_JSON_SYSCALLS:
-                res.config.saveCallgraphDirectSyscalls = false;
-                noJsonSyscallsExplicit = true;
-                break;
-            case 'v':
-                res.config.verbose = true;
                 break;
             case 'h':
                 printPartitionHelp(progName);
                 res.exitCode = 0;
                 return res;
-            case '?':
             default:
                 reportUnknownOption(argc, argv, progName, "partition");
                 res.exitCode = 2;
@@ -1017,18 +735,7 @@ CliParseResult parsePartition(int argc, char* argv[], const char* progName) {
         }
     }
 
-    if (optind >= argc) {
-        std::cerr << "Error: missing required <binary> argument\n"
-                  << "Run '" << progName << " partition --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
-    if (optind + 1 < argc) {
-        std::cerr << "Error: unexpected extra argument '" << argv[optind + 1] << "'\n"
-                  << "Run '" << progName << " partition --help' for usage.\n";
-        res.exitCode = 2;
-        return res;
-    }
+    if (!parseBinaryPositional(argc, argv, progName, "partition", res)) return res;
 
     if (res.config.partitionFunc.empty() || !addrExplicit) {
         std::cerr << "Error: partition requires both --func <name|0xaddr> and --addr <0xaddr>\n"
@@ -1037,27 +744,12 @@ CliParseResult parsePartition(int argc, char* argv[], const char* progName) {
         return res;
     }
 
-    if (!validateSaveCallgraphOptions(res.config, cgFormatExplicit, noJsonSyscallsExplicit)) {
+    if (!validateSaveCallgraphOptions(res.config, st.cgFormatExplicit, st.noJsonSyscallsExplicit)) {
         res.exitCode = 2;
         return res;
     }
 
-    res.config.binary = argv[optind];
-    if (!validateBinaryReadable(res.config.binary)) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (res.config.rootMode == RootMode::EntryFile &&
-        !validateInputFileReadable(res.config.entryFile, "entry file")) {
-        res.exitCode = 1;
-        return res;
-    }
-    if (!res.config.dlsymFile.empty() &&
-        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
-        res.exitCode = 1;
-        return res;
-    }
-
+    if (!validateReadableInputs(res)) return res;
     res.shouldRun = true;
     return res;
 }

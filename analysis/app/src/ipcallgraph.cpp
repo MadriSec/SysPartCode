@@ -12,8 +12,6 @@ using namespace std::chrono;
 #include "elf/elfspace.h"
 #include "chunk/dump.h"
 #include "chunk/program.h"
-#include "elf/elfspace.h"
-#include "instr/linked-x86_64.h"
 #include "disasm/makesemantic.h"
 #include "conductor/conductor.h"
 #include "pass/chunkpass.h"
@@ -43,21 +41,6 @@ void IPCallGraphNode::insertCallTarget(address_t iaddr, bool isDirect, IPCallGra
         childrenMap[iaddr] = listManager.getOrCreate({
             t
         });
-    }
-}
-
-void IPCallGraphNode::insertCallTargetSet(address_t iaddr, bool isDirect, set < IPCallGraphNode * > t) {
-    auto & childrenMap = isDirect ? direct_children : indirect_children;
-    std::vector < IPCallGraphNode * > newChildren(t.begin(), t.end());
-
-    auto it = childrenMap.find(iaddr);
-
-    if (it != childrenMap.end()) {
-        std::vector < IPCallGraphNode * > merged( * it -> second);
-        merged.insert(merged.end(), newChildren.begin(), newChildren.end());
-        childrenMap[iaddr] = listManager.getOrCreate(merged);
-    } else {
-        childrenMap[iaddr] = listManager.getOrCreate(newChildren);
     }
 }
 
@@ -93,65 +76,6 @@ void IPCallGraphNode::replaceSharedIndirectTargetList(address_t iaddr, const Chi
     }
 }
 
-void IPCallGraphNode::removeAllCallTargets(IPCallGraphNode * t) {
-    for (auto & [addr, childListPtr]: direct_children) {
-        direct_children[addr] = listManager.removeChild(childListPtr, t);
-    }
-
-    for (auto & [addr, childListPtr]: indirect_children) {
-        indirect_children[addr] = listManager.removeChild(childListPtr, t);
-    }
-}
-
-void IPCallGraphNode::removeCallTarget(address_t addr, IPCallGraphNode * t) {
-    auto dirIt = direct_children.find(addr);
-    if (dirIt != direct_children.end()) {
-        direct_children[addr] = listManager.removeChild(dirIt -> second, t);
-    }
-
-    auto indirIt = indirect_children.find(addr);
-    if (indirIt != indirect_children.end()) // remove unused vectors from cache
-    {
-        indirect_children[addr] = listManager.removeChild(indirIt -> second, t);
-    }
-}
-
-void IPCallGraphNode::removeParent(IPCallGraphNode * p) {
-    address_t addr_to_be_removed = 0;
-    int flag = 0;
-    for (auto parent_iter: parent) {
-        auto par = parent_iter.second;
-        if (par == p) {
-            flag = 1;
-            addr_to_be_removed = parent_iter.first;
-        }
-    }
-    if (flag == 1) {
-        parent.erase(addr_to_be_removed);
-        LOG(20, "Removed parent " << p -> getFunction() -> getName() << " from " << this -> func -> getName());
-
-    }
-    if (sharedUnresolvedCallers != nullptr && sharedUnresolvedCallers->count(p) != 0) {
-        removedUnresolvedCallers.insert(p);
-    }
-}
-
-void IPCallGraphNode::removeParent(address_t addr, IPCallGraphNode * p) {
-    auto parent_iter = parent.find(addr);
-    if (parent_iter != parent.end()) {
-        parent.erase(parent_iter);
-        LOG(20, "Removed " << p -> getFunction() -> getName() << " at " << addr << " from " << this -> func -> getName());
-
-    }
-    if (sharedUnresolvedCallSites != nullptr) {
-        removedUnresolvedCallSites.emplace(addr, p);
-    }
-}
-
-void IPCallGraphNode::setFunction(Function * f) {
-    func = f;
-}
-
 Function * IPCallGraphNode::getFunction() {
     return func;
 }
@@ -178,19 +102,6 @@ set < IPCallGraphNode * > IPCallGraphNode::getAllCallTargets() {
         s.insert(vec.begin(), vec.end());
     }
     return s;
-}
-
-set < IPCallGraphNode * > IPCallGraphNode::getDirectCallTargets() {
-    set < IPCallGraphNode * > s;
-    for (auto & c: direct_children) {
-        auto & vec = * (c.second);
-        s.insert(vec.begin(), vec.end());
-    }
-    return s;
-}
-
-map < address_t, set < IPCallGraphNode * >> IPCallGraphNode::getATList() {
-    return ATFunctions;
 }
 
 void IPCallGraph::addFunctionRoot(Function * func) {
@@ -235,7 +146,6 @@ void IPCallGraph::expandGlobalATList(const std::vector<Function*>& extraATFuncs)
 }
 
 void IPCallGraph::setRoot(Function * func) {
-    startfunc = func;
     functionRoots.push_back(func);
     functionRootSet.insert(func);
     auto start_iter = nodeMap.find(func);
@@ -250,44 +160,6 @@ vector < Function * > IPCallGraph::getFiniFuncs() {
     return finiFuncs;
 }
 
-vector < Function * > IPCallGraph::getInitFuncs() {
-    return initFuncs;
-}
-
-void IPCallGraph::removeAllEdges(Function * start, Function * end) {
-    auto start_iter = nodeMap.find(start);
-    auto end_iter = nodeMap.find(end);
-    if (start_iter == nodeMap.end()) {
-        LOG(1, "No node exists for " << start -> getName() << "\n Returning \n.");
-        return;
-    }
-    if (end_iter == nodeMap.end()) {
-        LOG(1, "No node exists for " << end -> getName() << "\n Returning \n.");
-        return;
-    }
-    auto start_node = (start_iter) -> second;
-    auto end_node = (end_iter) -> second;
-    (start_node) -> removeAllCallTargets(end_node);
-    (end_node) -> removeParent(start_node);
-}
-
-void IPCallGraph::removeEdge(address_t addr, Function * start, Function * end) {
-    auto start_iter = nodeMap.find(start);
-    auto end_iter = nodeMap.find(end);
-    if (start_iter == nodeMap.end()) {
-        LOG(1, "No node exists for " << start -> getName() << "\n Returning \n.");
-        return;
-    }
-    if (end_iter == nodeMap.end()) {
-        LOG(1, "No node exists for " << end -> getName() << "\n Returning \n.");
-        return;
-    }
-    auto start_node = (start_iter) -> second;
-    auto end_node = (end_iter) -> second;
-    (start_node) -> removeCallTarget(addr, end_node);
-    (end_node) -> removeParent(addr, start_node);
-
-}
 void IPCallGraph::addEdge(address_t addr, Function * start, Function * end, bool isDirect) {
     auto start_iter = nodeMap.find(start);
     auto end_iter = nodeMap.find(end);
@@ -313,29 +185,18 @@ void IPCallGraph::addEdge(address_t addr, Function * start, Function * end, bool
 }
 
 void IPCallGraph::addATFunction(address_t addr, Function * start, Function * ATfunc) {
-    auto start_iter = nodeMap.find(start);
-    auto ATfunc_iter = nodeMap.find(ATfunc);
-
-    IPCallGraphNode * start_node;
-    IPCallGraphNode * ATfunc_node;
-
-    if (start_iter == nodeMap.end()) {
-        start_node = new IPCallGraphNode(start, listManager);
+    (void)addr;
+    if (nodeMap.find(start) == nodeMap.end()) {
+        IPCallGraphNode * start_node = new IPCallGraphNode(start, listManager);
         LOG(15, start << " " << start_node << " " << std::hex << start -> getAddress() << " " << start -> getName());
         nodeMap[start] = start_node;
-    } else
-        start_node = (start_iter) -> second;
+    }
 
-    if (ATfunc_iter == nodeMap.end()) {
-        ATfunc_node = new IPCallGraphNode(ATfunc, listManager);
+    if (nodeMap.find(ATfunc) == nodeMap.end()) {
+        IPCallGraphNode * ATfunc_node = new IPCallGraphNode(ATfunc, listManager);
         LOG(15, ATfunc << " " << ATfunc_node << " " << std::hex << ATfunc -> getAddress() << " " << ATfunc -> getName());
-
         nodeMap[ATfunc] = ATfunc_node;
-    } else
-        ATfunc_node = (ATfunc_iter) -> second;
-
-    (start_node) -> addATFunction(addr, ATfunc_node);
-
+    }
 }
 
 void IPCallGraph::addIndirectSource(address_t addr, Function * func) {
@@ -351,163 +212,21 @@ void IPCallGraph::addIndirectSource(address_t addr, Function * func) {
     n -> addIndirectSource(addr);
 }
 
-void IPCallGraph::printCallGraphofApplication() {
-    int i = 0;
-    int cfg_tot = 0, fcg_tot = 0, nic = 0, nat = 0;
-    set < IPCallGraphNode * > allat;
-    for (auto n: nodeMap) {
-        auto node = n.second;
-        auto module = (n.first) -> getParent() -> getParent();
-        if (module -> getName() != "module-(executable)")
-            continue;
-        for (const auto & c: node -> getDirectChildren()) {
-            cfg_tot += (c.second) -> size();
-        }
-        for (const auto & c: node -> getIndirectChildren()) {
-            cfg_tot += (c.second) -> size();
-        }
-        auto target_set = node -> getAllCallTargets();
-        fcg_tot += target_set.size();
-
-        for (const auto & t: target_set) {
-            i++;
-            cout << std::hex << (n.first) -> getName() << " " << (n.first) -> getAddress() << " (" << (n.first) -> getParent() -> getParent() -> getName() << ") -> " << std::hex << t -> getFunction() -> getName() << " " << t -> getFunction() -> getAddress() << " (" << t -> getFunction() -> getParent() -> getParent() -> getName() << ")" << endl;
-        }
-        nic += (node -> getIcallSite()).size();
-        auto atlist = (node -> getATList());
-
-        for (auto x: atlist) {
-            for (auto y: x.second)
-                allat.insert(y);
-        }
-    }
-    cout << "TOTAL EDGES OF CALLGRAPH (FCG) : " << std::dec << fcg_tot << endl;
-    cout << "TOTAL EDGES OF CALLGRAPH (CFG) : " << std::dec << cfg_tot << endl;
-    cout << "TOTAL ICALLS : " << nic << endl;
-    cout << "TOTAL RESOLVED ICALLS : " << resolvedIcalls << endl;
-    cout << "TOTAL GLOBAL AT FUNCTIONS : " << allat.size() << endl;
-    cout << "TOTAL DIRECT EDGES : " << ndirectedges << endl;
-}
-
-void IPCallGraph::printCallGraph() {
-    int i = 0;
-    int cfg_tot = 0, fcg_tot = 0;
-    int tot_ic_target = 0;
-    int tot_ic_callsites = 0;
-    for (auto n: nodeMap) {
-        auto node = n.second;
-        for (const auto & c: node -> getDirectChildren()) {
-            cfg_tot += (c.second) -> size();
-        }
-        for (const auto & c: node -> getIndirectChildren()) {
-            cfg_tot += (c.second) -> size();
-            tot_ic_target += (c.second) -> size();
-            tot_ic_callsites++;
-        }
-        auto target_set = node -> getAllCallTargets();
-        fcg_tot += target_set.size();
-
-        for (const auto & t: target_set) {
-            i++;
-            cout << std::hex << (n.first) -> getName() << " " << (n.first) -> getAddress() << " (" << (n.first) -> getParent() -> getParent() -> getName() << ") -> " << std::hex << t -> getFunction() -> getName() << " " << t -> getFunction() -> getAddress() << " (" << t -> getFunction() -> getParent() -> getParent() -> getName() << ")" << endl;
-            //cout<<std::hex<<(n.first)->getName() << " -> " << t->getFunction()->getName()<<endl;
-        }
-    }
-    cout << "TOTAL EDGES OF CALLGRAPH (FCG) : " << std::dec << fcg_tot << endl;
-    cout << "TOTAL EDGES OF CALLGRAPH (CFG) : " << std::dec << cfg_tot << endl;
-    cout << "TOTAL ICALLS : " << nicalls << endl;
-    cout << "TOTAL ICALL SITES : " << tot_ic_callsites << endl;
-    cout << "TOTAL RESOLVED ICALLS : " << resolvedIcalls << endl;
-    cout << "TOTAL RESOLVED ICALL TARGETS : " << totResolvedIcTarget << endl;
-    cout << "TOTAL INDIRECT CALL TARGETS " << tot_ic_target << endl;
-    cout << "TOTAL GLOBAL AT FUNCTIONS : " << globalATList.size() << endl;
-    cout << "TOTAL DIRECT EDGES : " << ndirectedges << endl;
-}
-
-void IPCallGraph::printIndirectEdges() {
-    int i = 0;
-    for (auto n: nodeMap) {
-        auto node = n.second;
-        set < IPCallGraphNode * > target_set;
-        for (const auto & ind: node -> getIndirectChildren()) {
-            auto & indirect_vec = * (ind.second);
-            target_set.insert(indirect_vec.begin(), indirect_vec.end());
-        }
-        for (const auto & t: target_set) {
-            i++;
-            cout << std::hex << (n.first) -> getName() << " " << (n.first) -> getAddress() << " (" << (n.first) -> getParent() -> getParent() -> getName() << ") -> " << std::hex << t -> getFunction() -> getName() << " " << t -> getFunction() -> getAddress() << " (" << t -> getFunction() -> getParent() -> getParent() -> getName() << ")" << endl;
-        }
-    }
-    cout << "TOTAL INDIRECT EDGES OF CALLGRAPH : " << std::dec << i << endl;
-}
-
-void IPCallGraph::printDirectEdges() {
-    int i = 0;
-    for (auto n: nodeMap) {
-        auto node = n.second;
-        set < IPCallGraphNode * > target_set;
-        for (const auto & d: node -> getDirectChildren()) {
-            auto & direct_vec = * (d.second);
-            target_set.insert(direct_vec.begin(), direct_vec.end());
-        }
-        for (const auto & t: target_set) {
-            i++;
-            cout << std::hex << (n.first) -> getName() << " " << (n.first) -> getAddress() << " (" << (n.first) -> getParent() -> getParent() -> getName() << ") -> " << std::hex << t -> getFunction() -> getName() << " " << t -> getFunction() -> getAddress() << " (" << t -> getFunction() -> getParent() -> getParent() -> getName() << ")" << endl;
-        }
-    }
-    cout << "TOTAL DIRECT EDGES OF CALLGRAPH : " << std::dec << i << endl;
-}
-
 void IPCallGraph::findData() {
     for (auto module: CIter::children(this -> program)) {
-        auto elfSpace = module -> getElfSpace();
-        auto symList = elfSpace -> getSymbolList();
         LOG(20, "\n Module : " << module -> getName() << " " << std::hex << module -> getBaseAddress() << endl);
-        //isModuleVisited[module] = false;
         for (auto region: CIter::regions(module)) {
             LOG(20, "\n \t Region : " << region -> getName() << endl);
 
             for (auto dataSection: CIter::children(region)) {
                 if (dataSection -> isData()) {
-                    auto it = dsInModule.find(module);
-                    vector < DataSection * > vec;
-                    if (it != dsInModule.end()) {
-                        vec = it -> second;
-                    }
-
-                    vec.push_back(dataSection);
                     isModuleVisited[module][dataSection] = false;
-                    dsInModule[module] = vec;
                 }
                 LOG(20, "\n \t \t Data Section : " << dataSection -> getName() << " " << dataSection -> getType() << endl);
 
-                LOG(20, "\t \t \t GLOBAL VARIABLES");
-                for (auto gl: dataSection -> getGlobalVariables()) {
-                    LOG(20, "\t \t \t \t " << gl -> getName() << " " << std::hex << gl -> getAddress() << " " << gl -> getSize());
-                    tuple < Module * , GlobalVariable * > tup1(module, gl);
-                    globalVariables.insert(tup1);
-                }
-
-                LOG(20, "\n \t \t \t DATA VARIABLES");
-
-                for (auto
-                    var: CIter::children(dataSection)) {
-                    tuple < Module * , DataVariable * > tup1(module,
-                        var);
-                    dataVariables.insert(tup1);
-                    auto link =
-                        var -> getDest();
-                    LOG(20, "\n \t \t \t \t" << std::hex <<
-                        var -> getAddress() << " " <<
-                        var -> getName() << " Size " <<
-                        var -> getSize());
+                for (auto var: CIter::children(dataSection)) {
+                    auto link = var -> getDest();
                     if (link) {
-                        LOG(20, "TypeID " << typeid( * link).name());
-                        if (auto li = dynamic_cast < DataOffsetLink * > ( & * link))
-                            LOG(20, "Dataoffset link address " << link -> getTargetAddress());
-                        if (link -> getTarget())
-                            LOG(20, "Target is a " << typeid( * link -> getTarget()).name() << " " << std::hex << link -> getTargetAddress());
-
                         if (auto target = dynamic_cast < Function * > ( & * link -> getTarget())) {
                             LOG(20, "\t \t \t \t Link to func " << target -> getName() << " " << target -> getAddress() << " " << link -> getTargetAddress());
 
@@ -520,15 +239,8 @@ void IPCallGraph::findData() {
                             if (dataSection -> getName() == ".preinit_array" || dataSection -> getName() == ".init_array" || dataSection -> getName() == ".ctors") {
                                 LOG(20, "INIT Function " << target -> getName() << " found in " << dataSection -> getName());
                                 addFunctionRoot(target);
-                                initFuncs.push_back(target);
                             }
-
-                        } else if (auto target = dynamic_cast < DataSection * > ( & * link -> getTarget())) {
-                            LOG(20, "\t \t \t \t Link to DataSection " <<
-                                var -> getAddress() << " : " << target -> getName() << " " << target -> getType() << " " << link -> getTargetAddress());
-
                         }
-
                     }
                 }
             }
@@ -536,7 +248,6 @@ void IPCallGraph::findData() {
         auto init = CIter::named(module -> getFunctionList()) -> find("_init");
         if (init) {
             addFunctionRoot(init);
-            initFuncs.push_back(init);
         }
         auto fini = CIter::named(module -> getFunctionList()) -> find("_fini");
         if (fini) {
@@ -544,18 +255,6 @@ void IPCallGraph::findData() {
             finiFuncs.push_back(fini);
         }
     }
-}
-
-set < Function * > IPCallGraph::getFunctionByAddress(address_t addr) {
-    set < Function * > func_set;
-    for (auto module: CIter::children(program)) {
-        for (auto func: CIter::functions(module)) {
-            if (func -> getAddress() == addr) {
-                func_set.insert(func);
-            }
-        }
-    }
-    return func_set;
 }
 
 void IPCallGraph::generateIndirectEdges(IPCallGraphNode * n) {
@@ -568,17 +267,8 @@ void IPCallGraph::generateIndirectEdges(IPCallGraphNode * n) {
             auto addr = instr -> getAddress();
             if (ics.count(addr) == 0) //Not an indirect call
                 continue;
-            nicalls++;
-            if (icanalysisFlag) {
-                if (n -> isIcallResolved(addr)) {
-                    resolvedIcalls++;
-                    const auto& inc = n -> getIndirectChildrenRef();
-                    auto incIt = inc.find(addr);
-                    if (incIt != inc.end()) {
-                        totResolvedIcTarget += incIt -> second -> size();
-                    }
-                    continue;
-                }
+            if (icanalysisFlag && n -> isIcallResolved(addr)) {
+                continue;
             }
             n -> setIcallResolved(addr, false);
             n -> insertSharedIndirectTargetList(addr, allATListPtr);
@@ -616,31 +306,6 @@ void IPCallGraph::printCallGraphWithCallsites(std::ostream& out) {
     std::cerr << "Print call graph edges: " << std::dec << duration.count() << " seconds" << endl;
 }
 
-void IPCallGraph::pruneIndirectEdges(IPCallGraphNode * node) {
-    auto module = node -> getFunction() -> getParent() -> getParent();
-    auto indirect_children = node -> getIndirectChildren(); // reference
-
-    for (auto & ind: indirect_children) // & avoids copy
-    {
-        auto addr = ind.first;
-        auto & node_vec_ptr = ind.second; // of type shared_ptr<const vector<IPCallGraphNode*>>
-        auto & node_vec = * node_vec_ptr; // dereferences to access the vector
-
-        std::set < IPCallGraphNode * > s; // new pruned vector
-        for (auto * nn: node_vec) {
-            auto mod = nn -> getFunction() -> getParent() -> getParent();
-            if (module -> getName() == mod -> getName()) {
-                s.insert(nn); // keep it
-            } else {
-                nn -> removeParent(node); // remove parent from other module
-            }
-        }
-
-        // Update the map entry using the ChildListManager
-        node -> updateIndirectChildren(addr, s);
-    }
-}
-
 void IPCallGraph::findDirectEdges(Function *f)
 {
 	if (visited_direct.count(f) != 0)
@@ -663,16 +328,13 @@ void IPCallGraph::findDirectEdges(Function *f)
                 if (auto func_target = dynamic_cast < Function * > (target)) //Call to a local function
                 {
                     addEdge(instr -> getAddress(), f, func_target, true);
-                    ndirectedges++;
                     addFunctionRoot(func_target);
                     LOG(5, "DIR_FUNC " << std::hex << f -> getAddress() << " " << f -> getName() << " " << std::hex << func_target -> getAddress() << " " << func_target -> getName() << " " << instr -> getAddress());
                 } else if (auto plt = dynamic_cast < PLTTrampoline * > (target)) //Call to a library function called through PLt
                 {
                     if (auto ext_target = dynamic_cast < Function * > (plt -> getTarget())) {
                         if (ext_target)
-                            //cout<<"PLT Target "<<endl;
                             addEdge(instr -> getAddress(), f, ext_target, true);
-                        ndirectedges++;
                         addFunctionRoot(ext_target);
                         LOG(5, "PLT " << std::hex << f -> getAddress() << " " << std::hex << ext_target -> getAddress() << " " << f -> getName() << " " << ext_target -> getName());
 
@@ -684,7 +346,6 @@ void IPCallGraph::findDirectEdges(Function *f)
                         if (f -> getName() != gp -> getName()) {
                             LOG(5, "CFI at " << f -> getName() << " : " << instr -> getAddress() << " pointing to " << i -> getAddress() << endl);
                             addEdge(instr -> getAddress(), f, gp, true);
-                            ndirectedges++;
                         }
                     }
                 }
@@ -1102,8 +763,7 @@ bool IPCallGraph::searchDownDef(UDState * state, int reg1, Function * atfunc) {
     return handleMemoryDefinition(state, reg1, atfunc);
 }
 
-bool IPCallGraph::forwardDataFlow(Function * f, Instruction * instr, Function * atfunc, int analysisType) {
-    forwardDfAnalysisType = analysisType;
+bool IPCallGraph::forwardDataFlow(Function * f, Instruction * instr, Function * atfunc) {
     auto working = df.getWorkingSet(f);
     auto state = working -> getState(instr);
 
@@ -1523,58 +1183,6 @@ void IPCallGraph::parseData(Module * module, Instruction * instr, Function * f, 
     }
 }
 
-void IPCallGraph::printNodeInfo() {
-
-    for (auto m: nodeMap) {
-        auto f = m.first;
-        auto s = m.second;
-        cout << f -> getAddress() << " " << std::hex << " " << f << " " << f -> getName() << " " << s << endl;
-    }
-
-    stack < IPCallGraphNode * > st;
-    auto start_node = nodeMap[startfunc];
-    vector < IPCallGraphNode * > visited_nodes;
-    st.push(start_node);
-    while (!st.empty()) {
-        auto n = st.top();
-        st.pop();
-        auto it = find(visited_nodes.begin(), visited_nodes.end(), n);
-        if (it != visited_nodes.end())
-            continue;
-        cout << "\n\nFunc : " << n -> getFunction() -> getName() << endl;
-        cout << "AT functions : ";
-        for (auto at: n -> getATList()) {
-            auto addr = at.first;
-            for (auto at_node: at.second) {
-                cout << std::hex << addr << " " << (at_node -> getFunction()) -> getName() << " ";
-            }
-        }
-
-        if ((n -> hasIndirectCall()) > 0)
-            cout << "\nIndirect Call : YES";
-        else
-            cout << "\nIndirect Call : NO";
-
-        cout << "\nChildren :";
-        for (auto ch: n -> getAllCallTargets()) {
-            cout << (ch -> getFunction()) -> getName() << " ";
-            st.push(ch);
-        }
-
-        cout << "\nParents : ";
-        for (auto p: n -> getParent()) {
-            cout << (p -> getFunction()) -> getName() << " ";
-        }
-        cout << "\n Direct children : ";
-        for (auto d: n -> getDirectCallTargets()) {
-            cout << (d -> getFunction()) -> getName() << " ";
-        }
-
-        visited_nodes.push_back(n);
-    }
-
-}
-
 void IPCallGraph::generateDirectCallGraph() {
     checkForSymbols();
     findData();
@@ -1776,7 +1384,6 @@ void IPCallGraph::resolveNss(ConductorSetup * setup) {
                 // in this NSS library.
                 if (!func) continue;
                 addFunctionRoot(func);
-                addNssFunc(func);
                 needed_funcs.insert(func);
             }
 
@@ -1823,179 +1430,4 @@ void IPCallGraph::addNssEdges() {
         }
 
     }
-}
-
-void IPCallGraph::writeCallgraphToBinaryFile() {
-    auto start = high_resolution_clock::now();
-    uint32_t next_node_id = 0;
-
-    for (auto n: nodeMap) {
-        auto node = n.second;
-        auto caller_name = (n.first) -> getName();
-        auto caller_address = (n.first) -> getAddress();
-        auto caller_module = (n.first) -> getParent() -> getParent() -> getName();
-        for (const auto & c: node -> getDirectChildren()) {
-            auto callsite_address = c.first;
-            for (auto nn: * (c.second)) {
-
-                auto callee_name = nn -> getFunction() -> getName();
-                auto callee_address = nn -> getFunction() -> getAddress();
-                auto callee_module = nn -> getFunction() -> getParent() -> getParent() -> getName();
-
-                std::string caller_key = caller_name + "::" + std::to_string(caller_address);
-                std::string callee_key = callee_name + "::" + std::to_string(callee_address);
-
-                if (node_map.find(caller_key) == node_map.end()) {
-                    node_map[caller_key] = next_node_id++;
-                    nodes.push_back({
-                        caller_address,
-                        caller_module,
-                        caller_name
-                    });
-                }
-
-                if (node_map.find(callee_key) == node_map.end()) {
-                    node_map[callee_key] = next_node_id++;
-                    nodes.push_back({
-                        callee_address,
-                        callee_module,
-                        callee_name
-                    });
-                }
-                edges.push_back(EdgeInfo {
-                    node_map[caller_key], callsite_address, node_map[callee_key], static_cast < uint8_t > (EdgeType::Direct)
-                });
-            }
-        }
-        for (const auto & c: node -> getIndirectChildren()) {
-
-            auto callsite_address = c.first;
-            for (auto nn: * (c.second)) {
-
-                auto callee_name = nn -> getFunction() -> getName();
-                auto callee_address = nn -> getFunction() -> getAddress();
-                auto callee_module = nn -> getFunction() -> getParent() -> getParent() -> getName();
-                std::string caller_key = caller_name + "::" + std::to_string(caller_address);
-                std::string callee_key = callee_name + "::" + std::to_string(callee_address);
-
-                if (node_map.find(caller_key) == node_map.end()) {
-                    node_map[caller_key] = next_node_id++;
-                    nodes.push_back({
-                        caller_address,
-                        caller_module,
-                        caller_name
-                    });
-                }
-
-                if (node_map.find(callee_key) == node_map.end()) {
-                    node_map[callee_key] = next_node_id++;
-                    nodes.push_back({
-                        callee_address,
-                        callee_module,
-                        callee_name
-                    });
-                }
-                if (node -> isIcallResolved(c.first)) {
-                    edges.push_back(EdgeInfo {
-                        node_map[caller_key], callsite_address, node_map[callee_key], static_cast < uint8_t > (EdgeType::Resolved)
-                    });
-                } else {
-                    edges.push_back(EdgeInfo {
-                        node_map[caller_key], callsite_address, node_map[callee_key], static_cast < uint8_t > (EdgeType::Indirect)
-                    });
-                }
-            }
-        }
-    }
-    std::string output_filename = "callgraph.bin";
-    std::ofstream file(output_filename, std::ios::binary | std::ios::out);
-    if (!file) {
-        throw std::runtime_error("Could not open file for writing: " + output_filename);
-    }
-
-    // 1. Write the file header.
-    FileHeader header = {
-        (uint32_t) nodes.size(),
-        (uint32_t) edges.size()
-    };
-    file.write(reinterpret_cast <
-        const char * > ( & header), sizeof(header));
-
-    // 2. Write the Node Table.
-    for (const auto & node: nodes) {
-        file.write(reinterpret_cast <
-            const char * > ( & node.function_address), sizeof(node.function_address));
-        writeStringToFile(file, node.module_name);
-        writeStringToFile(file, node.function_name);
-    }
-
-    // 3. Write the Edge List.
-    file.write(reinterpret_cast <
-        const char * > (edges.data()), edges.size() * sizeof(EdgeInfo));
-
-    auto stop = high_resolution_clock::now();
-    auto duration = duration_cast < seconds > (stop - start);
-    std::cout << "Successfully wrote " << nodes.size() << " nodes and " << edges.size() << " edges to " << output_filename << " in " << std::dec << duration.count() << " seconds" << std::endl;
-
-}
-
-std::string IPCallGraph::readStringFromFile(std::ifstream & file) {
-    uint32_t length;
-    file.read(reinterpret_cast < char * > ( & length), sizeof(length));
-    std::string str(length, '\0');
-    file.read( & str[0], length);
-    return str;
-}
-
-void IPCallGraph::writeStringToFile(std::ofstream & file,
-    const std::string & str) {
-    uint32_t length = str.length();
-    file.write(reinterpret_cast <
-        const char * > ( & length), sizeof(length));
-    file.write(str.c_str(), length);
-}
-
-void IPCallGraph::buildCallgraphFromBinaryFile(const std::string & filename) {
-    std::ifstream file(filename, std::ios::binary | std::ios::in);
-
-    if (!file) {
-        cout << "Count not open file for reading: " << filename;
-    }
-
-    FileHeader header;
-    file.read(reinterpret_cast < char * > ( & header), sizeof(header));
-
-    nodes.resize(header.node_count);
-
-    for (uint32_t i = 0; i < header.node_count; ++i) {
-        file.read(reinterpret_cast < char * > ( & nodes[i].function_address), sizeof(nodes[i].function_address));
-        nodes[i].module_name = readStringFromFile(file);
-        nodes[i].function_name = readStringFromFile(file);
-    }
-
-    std::vector < EdgeInfo > edges(header.edge_count);
-    file.read(reinterpret_cast < char * > (edges.data()), header.edge_count * sizeof(EdgeInfo));
-    for (const auto & edge: edges) {
-        NodeInfo & caller_node = nodes[edge.caller_node_id];
-        address_t caller_address = caller_node.function_address;
-        std::string caller_name = caller_node.function_name;
-        std::string caller_module = caller_node.module_name;
-
-        address_t callsite = edge.callsite_address;
-
-        NodeInfo & callee_node = nodes[edge.callee_node_id];
-        address_t callee_address = callee_node.function_address;
-        std::string callee_name = callee_node.function_name;
-        std::string callee_module = callee_node.module_name;
-
-        std::string edge_type;
-        if (edge.edge_type == 0)
-            edge_type = "DIRECT";
-        else if (edge.edge_type == 1)
-            edge_type = "INDIRECT";
-        else if (edge.edge_type == 2)
-            edge_type = "INDIRECT_RESOLVED";
-        cout << edge_type << " " << caller_module << " " << std::hex << callsite << " " << caller_name << " " << callee_address << " " << callee_name << " " << callee_module << " " << caller_address << endl;
-    }
-
 }

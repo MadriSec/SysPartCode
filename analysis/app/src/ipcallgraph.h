@@ -67,35 +67,6 @@ class ChildListManager {
 			return getOrCreate(newVec);
 		}
 
-		ChildListPtr removeChild(const ChildListPtr& oldList, IPCallGraphNode* child)
-		{
-			std::vector<IPCallGraphNode*> newVec;
-			for(IPCallGraphNode* n : *oldList)
-			{
-				if(n != child)
-				{
-					newVec.push_back(n);
-				}
-			}
-			return getOrCreate(newVec);
-		}
-
-		void cleanupCache() 
-		{
-     		   for (auto it = cache.begin(); it != cache.end(); ) 
-		   {
-            		if (it->second.use_count() == 1) 
-			{
-                		// Only referenced by cache itself safe to remove
-                		it = cache.erase(it);
-   		        } 
-			else 
-			{
-                		++it;
-            		}
-        	   }
-    	       }
-
 	 private:
                 std::unordered_map<std::vector<IPCallGraphNode*>, ChildListPtr, VectorHash, VectorEqual> cache;
 
@@ -109,27 +80,21 @@ class IPCallGraphNode
 	
 	private:
 
-	ChildListManager& listManager;
 	Function* func;
+	ChildListManager& listManager;
 	map<address_t,IPCallGraphNode*> parent;
 	map<address_t, ChildListPtr> direct_children; //Functions which are directly called along with the instruction address where it is called
 	map<address_t, ChildListPtr> indirect_children; //Functions which are indirectly called along with the instruction address where it is called
 	set<address_t> indirectCalls; //Instruction with an indirect call
-	map<address_t, set<IPCallGraphNode*>> ATFunctions;	//Functions which are address taken(AT) along with the address of the instruction where it is AT
-	int color;
 	map<address_t, bool> icallResolved;
 	map<tuple<address_t, IPCallGraphNode*>, bool> parentType;
 	std::set<Function*> atreturns;
 	const std::vector<std::pair<address_t, IPCallGraphNode*>>* sharedUnresolvedCallSites = nullptr;
 	const std::set<IPCallGraphNode*>* sharedUnresolvedCallers = nullptr;
-	std::set<IPCallGraphNode*> removedUnresolvedCallers;
-	std::set<std::pair<address_t, IPCallGraphNode*>> removedUnresolvedCallSites;
 	public :
 
 		IPCallGraphNode(Function* f, ChildListManager& mgr) : func(f), listManager(mgr) {}
 		void insertCallTarget(address_t iaddr, bool isDirect, IPCallGraphNode* t);
-		
-		void insertCallTargetSet(address_t iaddr, bool isDirect, set<IPCallGraphNode*> t);
 		void insertSharedIndirectTargetList(address_t iaddr, const ChildListPtr& sharedList);
 		void replaceSharedIndirectTargetList(address_t iaddr, const ChildListPtr& oldShared, const ChildListPtr& newShared);
 
@@ -141,10 +106,6 @@ class IPCallGraphNode
 			sharedUnresolvedCallers = callers;
 		}
 
-		set<address_t> getIcallSite()
-		{
-			return indirectCalls;
-		}
 		bool isIcallResolved(address_t addr)
 		{
 			return icallResolved[addr];
@@ -157,54 +118,10 @@ class IPCallGraphNode
 		{
 			indirectCalls.insert(addr);
 		}
-		void addATFunction(address_t addr, IPCallGraphNode* t)
-		{
-			auto& at_set = ATFunctions[addr];  // creates if not exists, returns reference
-			at_set.insert(t);                  // insert directly into the set
-		}
-		void setFunction(Function* f);
 		
 		Function* getFunction();
 		
 		void insertParent(address_t,IPCallGraphNode* p, bool type);
-		
-		void removeParent(IPCallGraphNode* p);
-
-		void removeParent(address_t addr, IPCallGraphNode* p);
-
-
-		void removeAllCallTargets(IPCallGraphNode* t);
-		
-		void removeCallTarget(address_t addr, IPCallGraphNode* t);
-
-		bool hasIndirectCall() 
-		{ 
-			if(indirectCalls.size() > 0)
-				return true;
-			else
-				return false;
-
-		 }
-		
-		set<IPCallGraphNode*> getParent()
-		{
-			set<IPCallGraphNode*> s;
-			for(const auto& i : parent)
-			{
-				s.insert(i.second);
-			}
-			if(sharedUnresolvedCallers != nullptr)
-			{
-				for(auto* caller : *sharedUnresolvedCallers)
-				{
-					if(removedUnresolvedCallers.empty() || removedUnresolvedCallers.count(caller) == 0)
-					{
-						s.insert(caller);
-					}
-				}
-			}
-			return s;
-		}
 
 		map<tuple<address_t, IPCallGraphNode*>, bool> getParentWithType()
 		{
@@ -220,28 +137,16 @@ class IPCallGraphNode
 			map<address_t, IPCallGraphNode*> res = parent;
 			for(const auto& site : *sharedUnresolvedCallSites)
 			{
-				if(!removedUnresolvedCallers.empty() && removedUnresolvedCallers.count(site.second) != 0)
-					continue;
-				if(!removedUnresolvedCallSites.empty() && removedUnresolvedCallSites.count(site) != 0)
-					continue;
 				res.emplace(site.first, site.second);
 			}
 			return res;
 		}
 		set<IPCallGraphNode*> getAllCallTargets(); //Get all functions called
 
-		set<IPCallGraphNode*> getDirectCallTargets(); //Get all functions which are directly called
-
-		set<address_t> getIndirectCallSites()  //Get all instructions which has an indirect call
-		{
-			return indirectCalls;
-		}
 		const set<address_t>& getIndirectCallSitesRef() const
 		{
 			return indirectCalls;
 		}
-		
-		map<address_t, set<IPCallGraphNode*>> getATList(); //Get all functions which are AT
 
 		map<address_t, ChildListPtr> getDirectChildren() {
 			return direct_children;
@@ -259,18 +164,6 @@ class IPCallGraphNode
 			return indirect_children;
 		}
 
-		void updateIndirectChildren(address_t addr, const std::set<IPCallGraphNode*>& s)
-		{
-			std::vector<IPCallGraphNode*> vec(s.begin(), s.end());
-			indirect_children[addr] = listManager.getOrCreate(vec);
-		}
-		/*
-		set<IPCallGraphNode*> getallATFunctions()
-		{
-			return allATFunctions;
-		}
-		*/
-
 		void addATReturn(Function* atfunc)
         	{
                 	atreturns.insert(atfunc);
@@ -285,62 +178,15 @@ class IPCallGraphNode
 
 class IPCallGraph
 {
-	
-	public:
-
-		//Info for the binary representation of callgraph
-		//Header info
-		struct FileHeader 
-		{
-			uint32_t node_count;
-			uint32_t edge_count;
-		};
-
-		//Node info
-		struct NodeInfo 
-		{
-			address_t function_address;
-			std::string module_name;
-			std::string function_name;
-		};
-
-		//Edge info
-		struct EdgeInfo 
-		{
-			uint32_t caller_node_id;
-			address_t callsite_address;
-			uint32_t callee_node_id;
-			uint8_t edge_type;
-		};
-
-		enum class EdgeType : uint8_t
-		{
-			Direct = 0,
-			Indirect = 1,
-			Resolved = 2
-		};
-
-		 //In-memory data structures to represent callgraph
-
 	private:
-                std::map<std::string, uint32_t> node_map;
-                std::vector<NodeInfo> nodes;
-                std::vector<EdgeInfo> edges;
-
 
 	bool icanalysisFlag = false;
 	Program* program = NULL;
-	Function* startfunc = NULL;
 	vector<Function*> finiFuncs;
-	vector<Function*> initFuncs;
 
 	NSSFuncsPass nss;
-	int nicalls=0;
-	int resolvedIcalls=0;
-	int ndirectedges=0;
 
 	vector<Module*> modulesWithSymbols;
-	map<Module*, vector<DataSection*>> dsInModule;
 	map<Module*, map<DataSection*, bool>> isModuleVisited;
 	map<Module*, map<DataSection*, set<Function*>>> ATInData;
 	void addIndirectSource(address_t addr, Function* func);
@@ -353,7 +199,6 @@ class IPCallGraph
 	bool handleArgumentFnPtr(int reg, Function* f, Instruction* instr, Function* atfunc);
 	void checkForSymbols();
 	void generateIndirectEdges(IPCallGraphNode* n);
-	void printNodeInfo();
 	struct DataSectionIndex {
 		struct GlobalRange {
 			address_t start;
@@ -388,22 +233,13 @@ class IPCallGraph
 	void collectDataATFuncs(DataSection* ds, address_t targetAddress, set<address_t>* visited, std::vector<Function*>& outFuncs);
 	std::deque<Function*> functionRoots;
 	std::unordered_set<Function*> functionRootSet;
-	vector<address_t> dataRoots;
-	vector<Function*> nssFunctions;
-	vector<string> nssFuncNames;
 	std::set<Function *> visited_direct;
 	std::set<Function *> visited_AT;
 	std::set<tuple<Instruction*,int>> visited_states;
 	std::set<Function *> globalATList;
-	std::set<Function *> indirectSources;
-	set<tuple<Module*,GlobalVariable*>> globalVariables;
-	set<tuple<Module*,DataVariable*>> dataVariables;
 	DataFlow df;
-	int totResolvedIcTarget=0;
 	std::map<std::tuple<int, Function*, Instruction*>, bool> handle_arg_cache;
-	int forwardDfAnalysisType=0;
 	ChildListManager listManager;
-	std::unordered_map<std::string, std::set<IPCallGraphNode*>> moduleToAT;
 	set<IPCallGraphNode*> allAT;
 	IPCallGraphNode::ChildListPtr allATListPtr;
 	std::vector<std::pair<address_t, IPCallGraphNode*>> unresolvedIndirectCallSites;
@@ -444,7 +280,6 @@ class IPCallGraph
 	}
 	void setRoot(Function* func);
 	vector<Function*> getFiniFuncs();
-	vector<Function*> getInitFuncs();
 
 	void setProgram(Program* program)
 	{
@@ -455,18 +290,11 @@ class IPCallGraph
 		this->icanalysisFlag = flag;
 	}
 	void addEdge(address_t addr, Function* start, Function* end, bool isDirect);
-	void removeAllEdges(Function* start, Function* end);
-	void removeEdge(address_t addr, Function *start, Function* end);
 	void generate();		
 	void generateDirectCallGraph();
-	void printCallGraph();
-	void printCallGraphofApplication();
 	void printCallGraphWithCallsites(std::ostream& out = std::cout);
-	void printIndirectEdges();
-	void printDirectEdges();
-	bool forwardDataFlow(Function* f, Instruction* instr, Function* atfunc, int analysisType=0);
+	bool forwardDataFlow(Function* f, Instruction* instr, Function* atfunc);
 
-	set<Function*> getFunctionByAddress(address_t addr);
 	Function* getNSSFunctionByName(string name);
 	const std::set<Function *>& getGlobalATList() const
 	{
@@ -485,17 +313,7 @@ class IPCallGraph
 		globalATList.insert(func);
 	}
 	void expandGlobalATList(const std::vector<Function*>& extraATFuncs);
-	void pruneIndirectEdges(IPCallGraphNode* node); //Function to prune indirect edges according to temporal specialization
 	void resolveNss(ConductorSetup* setup);
-	void addNssFunc(Function* func)
-	{
-		nssFunctions.push_back(func);
-	}
-
-	void addNssFuncName(string fname)
-	{
-		nssFuncNames.push_back(fname);
-	}
 	void addNssEdges();
 	Instruction* findInstructionInFunction(Function* func, address_t addr);
 	bool handleReturnInstruction(UDState* state, int reg1, Function* atfunc);
@@ -504,12 +322,6 @@ class IPCallGraph
 	bool handleDataLinked(UDState* state, int reg1, Function* atfunc);
 	bool handleRegisterDefinition(UDState* state, int reg1, Function* atfunc, bool& out_result);
 	bool handleMemoryDefinition(UDState* state, int reg1, Function* atfunc);
-
-	//Seriazability functions
-	void buildCallgraphFromBinaryFile(const std::string& filename);
-	void writeCallgraphToBinaryFile();
-	void writeStringToFile(std::ofstream& file, const std::string& str);
-	std::string readStringFromFile(std::ifstream& file); 
 };
 
 #endif

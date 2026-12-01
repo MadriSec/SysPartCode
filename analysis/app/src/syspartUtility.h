@@ -218,9 +218,6 @@ class SyspartUtility
 		vector<FPath>icPath;
 		Function* cur_function;
 		Instruction* cur_instr;
-		int arg_count=0;
-		int reg_count=0;
-		int stack_depth=0;
 		DataFlow df;
 		std::unordered_map<address_t, std::vector<Function*>> addrToFuncs;
 		bool addrIndexBuilt = false;

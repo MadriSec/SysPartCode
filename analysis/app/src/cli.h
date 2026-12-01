@@ -80,7 +80,6 @@ struct AnalysisConfig {
     // Partition options
     std::string partitionFunc;
     uint64_t partitionAddr = 0;
-    std::string partitionAddrStr;
     std::string reachableToFunc; // non-empty => instruction-level reachability mode
 
     // Optional single-pass FCG sidecar output (for syscalls, args, partition)

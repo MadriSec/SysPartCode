@@ -7,8 +7,6 @@ using namespace std::chrono;
 #include <unistd.h>
 
 #include "syspart.h"
-#include "loopanalysis.h"
-//#include "dominance.h"
 #include "pass/findsyscalls.h"
 #include "pass/resolveplt.h"
 #include "pass/collapseplt.h"
@@ -19,15 +17,9 @@ using namespace std::chrono;
 #include "analysis/walker.h"
 #include "operation/find2.h"
 #include "nonreturnAnalysis.h"
-//#include "indirectcallanalysis.h"
 /************************************************
 	INITIALIZATION AND GENERAL FUNCTIONALITIES
 *************************************************/
-
-void Syspart::setStartFunc(Function *func)
-{
-	this->start_func = func;
-}
 
 void Syspart::setProgram(Program *program)
 {
@@ -56,23 +48,6 @@ Function* Syspart::findFunctionByAddress(address_t addr)
             }
         }
         return NULL;
-}
-
-/* Given a string, find the function whose name equals that string */
-
-Function* Syspart::findFunctionByName(string fname)
-{
-    for(auto module : CIter::children(program))
-    {
-        for(auto func : CIter::functions(module))
-        {
-                if(func->getName() == fname || func->hasName(fname))
-                {
-                    return func;
-            }
-        }
-    }
-    return NULL;
 }
 
 Function* Syspart::resolveFunctionSpec(const std::string& spec, Module* constrainMod)
@@ -381,30 +356,13 @@ set<int> Syspart::getSyscalls(SysNode* sysnode)
         return total;
     for(int i : sysnode->direct_syscalls)
         total.insert(i);
-    for(int i : sysnode->derived_syscalls)
-        total.insert(i);
-    auto it = sysnode->syscall_info.find(sysnode);
-    if(it != sysnode->syscall_info.end())
+    const auto& bs = sysnode->reachable_syscalls;
+    for(size_t i = 0; i < bs.size(); ++i)
     {
-        const auto& bs = it->second;
-        for(size_t i = 0; i < bs.size(); ++i)
-        {
-            if(bs[i])
-                total.insert(static_cast<int>(i));
-        }
+        if(bs[i])
+            total.insert(static_cast<int>(i));
     }
     return total;
-}
-
-void Syspart::printAllFunctions()
-{
-	for(auto m : CIter::children(program))
-	{
-		for(auto f : CIter::functions(m))
-		{
-			cout<<f->getName()<<" "<<std::hex<<f->getAddress()<<" "<<m->getName()<<endl;
-		}
-	}
 }
 
 void Syspart::findDirectSyscalls()
@@ -414,7 +372,6 @@ void Syspart::findDirectSyscalls()
 		auto f = i.first;
 		auto ip_node = i.second;
 		SysNode *s = new SysNode;
-		//cout<<"Created node for "<<f->getName()<<endl;
 		FindSyscalls findSyscalls;
     	f->accept(&findSyscalls);
         auto list = findSyscalls.getNumberMap();
@@ -427,38 +384,16 @@ void Syspart::findDirectSyscalls()
             for(auto value : syscallValues)
             {
                 (s->direct_syscalls).insert(value);
-                (s->all_syscalls).insert(value);
                 if(value < bs.size())
                 {
                     bs[value]=1;
                 }
             }
         }
-        (s->syscall_info)[s] = bs;
+        s->reachable_syscalls = bs;
 
         syscall_mapping[ip_node] = s;
     }
-}
-
-void Syspart::printDisass(string fname)
-{
-        Function* func = NULL;
-        if(fname.compare(0, 2, "0x") == 0)
-        {
-                address_t faddr = (address_t)stol(fname, NULL, 16);
-                func = findFunctionByAddress(faddr);
-        }
-        else
-        {
-                func = findFunctionByName(fname);
-        }
-        if(func != NULL)
-        {
-                 cout<<"DISASSEMBLY OF "<<func->getName()<<endl;
-                 ChunkDumper dump;
-                 func->accept(&dump);
-        }
-        cout<<endl;
 }
 
 
@@ -490,7 +425,7 @@ void Syspart::findDerived4()
 	std::vector<std::bitset<600>> syscalls(N);
 	for(uint32_t u = 0; u < N; ++u)
 	{
-		syscalls[u] = (idToSysNode[u]->syscall_info)[idToSysNode[u]];
+		syscalls[u] = idToSysNode[u]->reachable_syscalls;
 	}
 
 	const auto& allATListPtr = ip_callgraph.getAllATListPtr();
@@ -579,7 +514,7 @@ void Syspart::findDerived4()
 
 	for(uint32_t u = 0; u < N; ++u)
 	{
-		(idToSysNode[u]->syscall_info)[idToSysNode[u]] = syscalls[u];
+		idToSysNode[u]->reachable_syscalls = syscalls[u];
 	}
 }
 
@@ -1402,7 +1337,6 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
     }
 
     ip_callgraph.setProgram(program);
-    start_func = resolvedRoots[0];
     ip_callgraph.setRoot(resolvedRoots[0]);
     for(size_t i = 1; i < resolvedRoots.size(); ++i)
     {
@@ -1468,7 +1402,6 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
     }
 
     finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
     return true;
 }
 
@@ -1888,7 +1821,7 @@ int Syspart::runSyscalls(const syspart_cli::AnalysisConfig& cfg)
                 out << "],\n";
 
                 out << "      \"reachable_syscalls\": [";
-                const auto& bs = (sysNode->syscall_info)[sysNode];
+                const auto& bs = sysNode->reachable_syscalls;
                 bool firstReach = true;
                 for(size_t i = 0; i < bs.size(); ++i)
                 {
@@ -1939,7 +1872,7 @@ int Syspart::runSyscalls(const syspart_cli::AnalysisConfig& cfg)
             std::cerr << "Warning: function '" << st->getName() << "' is not reachable in the constructed FCG\n";
             continue;
         }
-        combined |= (sysNode->syscall_info)[sysNode];
+        combined |= sysNode->reachable_syscalls;
     }
     stop = high_resolution_clock::now();
     duration = duration_cast<seconds>(stop - start);
@@ -2499,106 +2432,5 @@ int Syspart::runPartition(const syspart_cli::AnalysisConfig& cfg)
     out << "  \"partition_size\": " << std::dec << partitionSize << "\n";
     out << "}\n";
     return primary.finish() ? 0 : 1;
-}
-
-/******* INFO ABOUT AT FUNCTIONS AND WHERE IT IS ADDRESS TAKEN ***********/
-void Syspart::run5(bool direct, bool icanalysisFlag)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-
-    int count=0;
-    cout<<"SRC_FN_NAME \t SRC_FN_ADDR \t SRC_FN_MODULE \t SRC_INSTR_ADDR \t AT_FN_NAME \t AT_FN_ADDR \t AT_FN_MODULE\n";
-    for(auto i : ip_callgraph.nodeMap)
-    {
-        auto node = i.second;
-        auto atlist = node->getATList();
-        for(auto at: atlist)
-        {
-            count++;
-            auto instr = at.first;
-            for(auto at_set : at.second)
-            {
-                auto f = at_set->getFunction();
-                cout<<(node->getFunction())->getName()<<"\t"<<std::hex<<(node->getFunction())->getAddress()<<"\t"<<(node->getFunction())->getParent()->getParent()->getName()<<"\t"<<instr<<"\t"<<f->getName()<<"\t"<<f->getAddress()<<"\t"<<f->getParent()->getParent()->getName()<<endl;
-            }
-        }
-    }
-    cout<<"#GLOBAL AT LIST : "<<count<<endl;
-    
-}
-
-//Method that prints if fork() and pcreate() methods are invoked in the application
-void Syspart::run6(bool direct, bool icanalysisFlag)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-    for(auto i : ip_callgraph.nodeMap)
-    {
-        auto node = i.second;
-        auto f = i.first;
-        auto mod = (Module*)f->getParent()->getParent();
-        //if(mod->getName() != "module-(executable)")
-        //    continue;
-        auto targets = node->getAllCallTargets();
-        for(auto t : targets)
-        {
-            auto t_name = t->getFunction()->getName();
-            //if(t_name.find("fork") != string::npos)
-            if(t_name == "fork" || t_name == "fork_alias")
-                cout<<"\n"<<t_name<<" is invoked in "<<f->getName()<<" " <<mod->getName()<<endl;
-            else if(t_name.find("pthread_create") != string::npos)
-                cout<<"\n"<<t_name<<" is invoked in "<<f->getName()<<" " <<mod->getName()<<endl;
-            else if(t_name.find("pthread_exit") != string::npos)
-                cout<<"\n"<<t_name<<" is invoked in "<<f->getName()<<" " <<mod->getName()<<endl;
-            else if(t_name.find("pthread_cancel") != string::npos)
-                cout<<"\n"<<t_name<<" is invoked in "<<f->getName()<<" " <<mod->getName()<<endl;
-
-
-        }
-
-    }
-    auto thread_start_fns = getThreadStartFunction();
-    cout<<"Thread start functions : "<<endl;
-    for(auto th : thread_start_fns)
-    {
-        cout<<th->getName()<<" "<<th->getAddress()<<endl;
-    }
-
-}
-
-int Syspart::getNoReturnFnCount()
-{
-    int count=0;
-    for(auto module : CIter::children(program))
-    {
-        for(auto func : CIter::functions(module))
-        {
-            if(!func->returns())
-            {
-                count++;
-            }
-        }
-    }
-    return count;
 }
 

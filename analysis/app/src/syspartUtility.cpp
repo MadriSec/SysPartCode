@@ -1,7 +1,6 @@
 #include<iostream>
 #include<string>
 #include <bits/stdc++.h> 
-#include<malloc.h>
 using namespace std;
 
 #include "analysis/walker.h"
@@ -1272,8 +1271,6 @@ bool SyspartUtility::findIndirectCallTargets(IPCallGraphNode* n)
             {
                 ici->clearAllTargets();    
             }
-			
-            stack_depth = 0;
 
             vector<IndirectCallTarget> icTargets;
 	    std::unordered_set<UDResult> results;
