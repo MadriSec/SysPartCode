@@ -225,9 +225,10 @@ void SyspartUtility::getArgumentsPassedToFunction_helper(Function* func, int reg
                 if (instr->getAddress() == callingAddr) {
                     isCalled = true;
                     auto state = working->getState(instr);
-                    if(analysisType == 0)
+                    std::ostream& textOut = (argTextOut != nullptr) ? *argTextOut : std::cout;
+                    if(analysisType == 0 && argResultSink == nullptr)
                     {
-                        cout<<"FUNC "<<func->getName()<<" CALLINGFN "<<callingFn->getName()<<" CALLINGADDR "<<std::hex<<callingAddr<<endl;
+                        textOut<<"FUNC "<<func->getName()<<" CALLINGFN "<<callingFn->getName()<<" CALLINGADDR "<<std::hex<<callingAddr<<'\n';
                     }
 
                     LOG(1, "----------------");
@@ -257,38 +258,67 @@ void SyspartUtility::getArgumentsPassedToFunction_helper(Function* func, int reg
                     }
 
                     if (analysisType == 0) {
+                        ArgCallsiteResult csRes;
+                        csRes.targetFunc = func->getName();
+                        csRes.callerFunc = callingFn->getName();
+                        csRes.callsiteAddr = callingAddr;
+
                         for (auto& tr : collectedResults) {
                             if (std::find(alreadyPrinted.begin(), alreadyPrinted.end(), tr) == alreadyPrinted.end()) {
                                 alreadyPrinted.push_back(tr);
                                 auto mod = static_cast<Module*>(tr.func->getParent()->getParent());
-                                std::cout << "TYPE " << tr.type << "\tADDRESS " << std::hex << tr.addr << " DESC " << tr.desc
-                                          << " FUNC " << tr.func->getName() << " MODULE " << mod->getName();
+                                ArgResolvedValue rv;
+                                rv.type = tr.type;
+                                rv.addr = tr.addr;
+                                rv.desc = tr.desc;
+                                rv.funcName = tr.func->getName();
+                                rv.moduleName = mod->getName();
 
                                 if (tr.type == 0 || tr.type == 3) {
-                                    std::cout << " UNKNOWN" << std::endl;
-                                    continue;
+                                    rv.isUnknown = true;
+                                } else if (tr.desc == "0x0") {
+                                    rv.hasSymbol = true;
+                                    rv.symbol = "NULL";
+                                } else if (mod->getElfSpace() && mod->getElfSpace()->getElfMap()) {
+                                    ElfMap* elf = mod->getElfSpace()->getElfMap();
+                                    auto section = elf->findSection(".rodata");
+                                    if (section != nullptr) {
+                                        auto rodata = elf->getSectionReadPtr<char*>(".rodata");
+                                        auto vaddr = section->getVirtualAddress();
+                                        auto size = section->getSize();
+                                        auto section_end = vaddr + size;
+                                        if (rodata != nullptr && tr.addr >= vaddr && tr.addr < section_end) {
+                                            auto offset = section->convertVAToOffset(tr.addr);
+                                            const char* value = rodata + offset;
+                                            size_t maxLen = static_cast<size_t>(section_end - tr.addr);
+                                            size_t len = strnlen(value, maxLen);
+                                            rv.hasSymbol = true;
+                                            rv.symbol.assign(value, len);
+                                        }
+                                    }
                                 }
 
-                                if (tr.desc == "0x0") {
-                                    std::cout << " SYM NULL" << std::endl;
-                                    continue;
-                                }
-
-                                ElfMap* elf = mod->getElfSpace()->getElfMap();
-                                auto section = elf->findSection(".rodata");
-                                auto rodata = elf->getSectionReadPtr<char*>(".rodata");
-                                auto vaddr = section->getVirtualAddress();
-                                auto size = section->getSize();
-                                auto offset = section->convertVAToOffset(tr.addr);
-                                auto section_end = vaddr + size;
-
-                                if (tr.addr >= vaddr && tr.addr <= section_end) {
-                                    char* value = rodata + offset;
-                                    std::cout << " SYM " << value << std::endl;
+                                if (argResultSink != nullptr) {
+                                    csRes.values.push_back(std::move(rv));
+                                } else {
+                                    textOut << "TYPE " << rv.type << "\tADDRESS " << std::hex << rv.addr
+                                            << " DESC " << rv.desc << " FUNC " << rv.funcName
+                                            << " MODULE " << rv.moduleName;
+                                    if (rv.isUnknown) {
+                                        textOut << " UNKNOWN\n";
+                                    } else if (rv.hasSymbol) {
+                                        textOut << " SYM " << rv.symbol << '\n';
+                                    } else {
+                                        textOut << '\n';
+                                    }
                                 }
                             }
                         }
-                        std::cout << " END" << std::endl;
+                        if (argResultSink != nullptr) {
+                            argResultSink->push_back(std::move(csRes));
+                        } else {
+                            textOut << " END\n";
+                        }
                     }
                 }
             }

@@ -1,6 +1,7 @@
 #ifndef SYSPART_CLI_H
 #define SYSPART_CLI_H
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,8 @@ namespace syspart_cli {
 enum class Command {
     Callgraph,
     Syscalls,
+    Args,
+    Partition,
 };
 
 enum class RootMode {
@@ -33,6 +36,14 @@ enum class OutputFormat {
 enum class SyscallScope {
     Reachable,
     Direct,
+};
+
+struct ArgQuery {
+    std::string funcSpec;
+    int regId = -1;
+    std::string argLabel;
+    bool isDlopenPreset = false;
+    bool isDlsymPreset = false;
 };
 
 struct AnalysisConfig {
@@ -62,7 +73,16 @@ struct AnalysisConfig {
     std::vector<std::string> queryFuncs;
     bool perFunction = false;
 
-    // Optional single-pass FCG sidecar output (for syscalls)
+    // Args options
+    std::vector<ArgQuery> argQueries;
+
+    // Partition options
+    std::string partitionFunc;
+    uint64_t partitionAddr = 0;
+    std::string partitionAddrStr;
+    std::string reachableToFunc; // non-empty => instruction-level reachability mode
+
+    // Optional single-pass FCG sidecar output (for syscalls, args, partition)
     std::string saveCallgraphPath;
     OutputFormat saveCallgraphFormat = OutputFormat::Json;
     bool saveCallgraphDirectSyscalls = true;
@@ -78,6 +98,8 @@ const char* indirectModeToString(IndirectMode mode);
 void printTopLevelHelp(const char* progName);
 void printCallgraphHelp(const char* progName);
 void printSyscallsHelp(const char* progName);
+void printArgsHelp(const char* progName);
+void printPartitionHelp(const char* progName);
 CliParseResult parseCli(int argc, char* argv[]);
 
 } // namespace syspart_cli

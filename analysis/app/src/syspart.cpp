@@ -172,6 +172,49 @@ Module* Syspart::resolveModule(const std::string& name)
     return nullptr;
 }
 
+Function* Syspart::resolveDlPresetFunction(const std::string& baseName)
+{
+    auto scoreCandidate = [&](Function* f) -> int {
+        const std::string fname = f->getName();
+        int baseScore = 0;
+        if(fname == baseName)
+            baseScore = 30;
+        else if(fname.rfind(baseName + "@@", 0) == 0)
+            baseScore = 25;
+        else if(fname.rfind(baseName + "@", 0) == 0)
+            baseScore = 15;
+        else if(f->hasName(baseName))
+            baseScore = 10;
+        else
+            return 0;
+
+        // Strongly prefer symbols actually present in the constructed FCG.
+        if(ip_callgraph.nodeMap.find(f) != ip_callgraph.nodeMap.end())
+            baseScore += 100;
+
+        Module* mod = static_cast<Module*>(f->getParent()->getParent());
+        if(mod == program->getLibc() || mod->getName().find("libdl") != std::string::npos)
+            baseScore += 5;
+        return baseScore;
+    };
+
+    Function* best = nullptr;
+    int bestScore = 0;
+    for(auto module : CIter::children(program))
+    {
+        for(auto func : CIter::functions(module))
+        {
+            int sc = scoreCandidate(func);
+            if(sc > bestScore)
+            {
+                bestScore = sc;
+                best = func;
+            }
+        }
+    }
+    return best;
+}
+
 /*********************************
 
 	SYSTEM CALL RELATED METHODS
@@ -266,10 +309,22 @@ Syspart::SysNode* Syspart::getSysNode(Function *f)
 set<int> Syspart::getSyscalls(SysNode* sysnode)
 {
     set<int> total;
+    if(sysnode == NULL)
+        return total;
     for(int i : sysnode->direct_syscalls)
         total.insert(i);
-    for(int i: sysnode->derived_syscalls)
+    for(int i : sysnode->derived_syscalls)
         total.insert(i);
+    auto it = sysnode->syscall_info.find(sysnode);
+    if(it != sysnode->syscall_info.end())
+    {
+        const auto& bs = it->second;
+        for(size_t i = 0; i < bs.size(); ++i)
+        {
+            if(bs[i])
+                total.insert(static_cast<int>(i));
+        }
+    }
     return total;
 }
 
@@ -635,14 +690,8 @@ set<int> Syspart::getSyscallsofFini()
         auto node = getSysNode(f);
         if(node == NULL)
             continue;
-        for(auto d : node->direct_syscalls)
-        {
-            fini_syscalls.insert(d);
-        }
-        for(auto d : node->derived_syscalls)
-        {
-            fini_syscalls.insert(d);
-        }
+        auto sy = getSyscalls(node);
+        fini_syscalls.insert(sy.begin(), sy.end());
     }
     return fini_syscalls;
 }
@@ -761,43 +810,42 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
 
     if(start_bl == NULL)
     {
-        cout<<"Invalid start address "<<std::hex<<addr<<endl;
         return false;
     }
     stack<IPCallGraphNode*> stack_of_nodes;
     auto start_node = ip_callgraph.getNode(func);
-    auto direct_ch = start_node->getDirectChildren();
-    auto indirect_ch = start_node->getIndirectChildren();
-    auto cfg = new ControlFlowGraph(func);
+    if(start_node == NULL)
+    {
+        return false;
+    }
+    const auto& direct_ch = start_node->getDirectChildrenRef();
+    const auto& indirect_ch = start_node->getIndirectChildrenRef();
+    ControlFlowGraph cfg(func);
     stack<Block*> block_stack;
-    auto node = cfg->get(cfg->getIDFor(start_bl));
+    auto node = cfg.get(cfg.getIDFor(start_bl));
     for(auto& link : node->forwardLinks())
     {
         auto cflink = dynamic_cast<ControlFlowLink*>(&*link);
         auto dest_id = cflink->getTargetID();
-        auto dest_bl = (cfg->get(dest_id))->getBlock();
+        auto dest_bl = (cfg.get(dest_id))->getBlock();
         block_stack.push(dest_bl);
     }
     vector<Block*> visited;
-    bool found = false;
-    while(!block_stack.empty() && !found)
+    while(!block_stack.empty())
     {
         Block* bl = block_stack.top();
         visited.push_back(bl);
         block_stack.pop();
         for(auto instr : CIter::children(bl))
         {
-            
             auto d_iter = direct_ch.find(instr->getAddress());
             if(d_iter != direct_ch.end())
             {
                 for(auto ip : *(d_iter->second))
                 {
                     stack_of_nodes.push(ip);
-		    cout<<ip->getFunction()->getName()<<" direct child of " << func->getName() <<" pushed to stack "<<endl;
                     if(ip->getFunction()->getName() == end)
                     {
-			cout<<end<<" found as direct edge to "<<func->getName()<<endl;
                         return true;
                     }
                 }
@@ -806,27 +854,23 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
             auto ind_iter = indirect_ch.find(instr->getAddress());
             if(ind_iter != indirect_ch.end())
             {
-                auto ipset = ind_iter->second;
                 for(auto ip : *(ind_iter->second))
                 {
                     stack_of_nodes.push(ip);
-		    cout<<ip->getFunction()->getName()<<" indirect child of " << func->getName() <<" pushed to stack "<<endl;
                     if(ip->getFunction()->getName() == end)
                     {
-			cout<<end<<" found as indirect edge to "<<func->getName()<<endl;
                         return true;
                     }
                 }
-                
             }
         }
 
-        auto node = cfg->get(cfg->getIDFor(bl));
-        for(auto& link : node->forwardLinks())
+        auto curNode = cfg.get(cfg.getIDFor(bl));
+        for(auto& link : curNode->forwardLinks())
         {
             auto cflink = dynamic_cast<ControlFlowLink*>(&*link);
             auto dest_id = cflink->getTargetID();
-            auto dest_bl = (cfg->get(dest_id))->getBlock();
+            auto dest_bl = (cfg.get(dest_id))->getBlock();
             auto visited_iter = find(visited.begin(), visited.end(), dest_bl);
             if(visited_iter == visited.end())
                 block_stack.push(dest_bl);
@@ -836,7 +880,6 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
     while(!stack_of_nodes.empty())
     {
         auto cur_node = stack_of_nodes.top();
-	    //cout<<"Visiting "<<cur_node->getFunction()->getName()<<endl;
         stack_of_nodes.pop();
         auto is_visited = find(stack_of_nodes_visited_nodes.begin(), stack_of_nodes_visited_nodes.end(), cur_node);
         if(is_visited != stack_of_nodes_visited_nodes.end())
@@ -846,106 +889,19 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
         for(auto ch : children)
         {
             if(ch->getFunction()->getName() == end)
-	       {
-		      cout<<ch->getFunction()->getName()<<" found as child of "<<cur_node->getFunction()->getName()<<endl;
-              return true;
-	       }
-        stack_of_nodes.push(ch);
-	    cout<<ch->getFunction()->getName()<<" child of " << cur_node->getFunction()->getName() <<" pushed to stack "<<endl;
+            {
+                return true;
+            }
+            stack_of_nodes.push(ch);
         }
     }
-
-}
-
-void Syspart::isFunctionReachable(string address, string start, string end, bool icanalysisFlag)
-{
-    address_t addr = (address_t)stol(address, NULL, 16);
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    ip_callgraph.addNssEdges();
-
-    auto fstart = findFunctionByName(start);
-    auto fend = findFunctionByName(end);
-    auto start_node = ip_callgraph.getNode(fstart);
-    auto end_node = ip_callgraph.getNode(fend);
-    if(start_node == NULL)
-    {
-        cout<<"Node for "<<start<<" doesn't exist"<<endl;
-        return;
-    }
-    if(end_node == NULL)
-    {
-        cout<<"Node for "<<end<<" doesn't exist"<<endl;
-        return;
-    } 
-
-    stack<tuple<IPCallGraphNode*,address_t>> st;
-    tuple<IPCallGraphNode*,address_t> tup1(start_node, addr);
-    st.push(tup1);
-    vector<tuple<IPCallGraphNode*,address_t>> visited;
-    auto thread_start_fns = getThreadStartFunction();
-    bool isReachable;
-    while(!st.empty())
-    {
-        auto tup1 = st.top();
-        st.pop();
-        IPCallGraphNode* ipnode_found;
-        address_t call_addr;
-        tie(ipnode_found, call_addr) = tup1;
-        auto cur_func = ipnode_found->getFunction();
-        bool flag = false;
-        for(auto v : visited)
-        {
-            IPCallGraphNode* ipnode_1;
-            address_t call_addr_1;
-            tie(ipnode_1, call_addr_1) = v;
-            if(ipnode_found == ipnode_1 && call_addr == call_addr_1)
-                flag = true;
-        }
-        if(flag)
-            continue;
-        if(cur_func == NULL)
-        {
-            cout<<"No function found by name "<<cur_func->getName()<<endl;
-            return;
-        }
-	cout<<std::hex<<call_addr<<" "<<cur_func->getName()<<endl;
-        isReachable  = findFunctionsReachable(call_addr, cur_func, end);
-        if(isReachable)
-        {
-            cout<<end<<" is reachable from "<<start<<endl;
-            break;
-        }
-        //cout<<endl;
-        visited.push_back(tup1);
-
-        if(!cur_func->returns())
-            continue;
-        if(thread_start_fns.count(cur_func) != 0)
-            continue;
-        auto p = ipnode_found->getParentCallSites();
-        //cout<<"Parents of "<<cur_func->getName()<<" : ";
-        for(auto pp : p)
-        {
-            //cout<<(pp.second)->getFunction()->getName()<<" ("<<std::hex<<pp.first<<")\t";
-            tuple<IPCallGraphNode*, address_t> tup2(pp.second, pp.first);
-            st.push(tup2);
-        }
-    }
-    if(!isReachable)
-        cout<<end<<" is not reachable from "<<start<<endl;
-    
+    return false;
 }
 
 set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
 {
     Block* start_bl=NULL;
     set<int> allsyscalls;
-    //cout<<"Function : "<<f->getName()<<" " << std::hex<< addr << endl;
     for(auto block : CIter::children(f))
     {
         for(auto instr : CIter::children(block))
@@ -959,24 +915,22 @@ set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
     if(start_bl == NULL)
         return allsyscalls;
     auto sysnode = getSysNode(f);
-    //cout<<endl;
-    //cout<<"Finding ipnode of func "<<f->getName()<<endl;
     auto ipnode_found = ip_callgraph.getNode(f);
-    if(ipnode_found == NULL)
+    if(sysnode == NULL || ipnode_found == NULL)
     {
-        cout<<"Sorry no ipnode found"<<endl;
+        return allsyscalls;
     }
-    auto direct_ch = ipnode_found->getDirectChildren();
-    auto indirect_ch = ipnode_found->getIndirectChildren();
-    auto cfg = new ControlFlowGraph(f);
+    const auto& direct_ch = ipnode_found->getDirectChildrenRef();
+    const auto& indirect_ch = ipnode_found->getIndirectChildrenRef();
+    ControlFlowGraph cfg(f);
     stack<Block*> block_stack;
 
-    auto node = cfg->get(cfg->getIDFor(start_bl));
+    auto node = cfg.get(cfg.getIDFor(start_bl));
     for(auto& link : node->forwardLinks())
     {
         auto cflink = dynamic_cast<ControlFlowLink*>(&*link);
         auto dest_id = cflink->getTargetID();
-        auto dest_bl = (cfg->get(dest_id))->getBlock();
+        auto dest_bl = (cfg.get(dest_id))->getBlock();
         block_stack.push(dest_bl);
     }
     vector<Block*> visited;
@@ -986,7 +940,6 @@ set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
         Block* bl = block_stack.top();
         visited.push_back(bl);
         block_stack.pop();
-        //cout<<bl->getName()<<" ";
         for(auto instr : CIter::children(bl))
         {
             partitionSize++;
@@ -996,7 +949,6 @@ set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
                 for(auto i :(map_iter)->second)
                 {
                     allsyscalls.insert(i);
-                    //cout<<"I "<<std::hex<<instr->getAddress()<<" "<<system_calls[i]<<endl;
                 }
             }
 
@@ -1011,7 +963,6 @@ set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
                     auto sy_set = getSyscalls(sy->second);
                     allsyscalls.insert(sy_set.begin(), sy_set.end());
                     partitionFns.insert(ip->getFunction());
-                   
                 }
             }
 
@@ -1026,17 +977,15 @@ set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
                     auto sy_set = getSyscalls(sy->second);
                     allsyscalls.insert(sy_set.begin(), sy_set.end());
                     partitionFns.insert(ip->getFunction());
-
                 }
             }
         }
-        //cout<<endl;
-        auto node = cfg->get(cfg->getIDFor(bl));
-        for(auto& link : node->forwardLinks())
+        auto curNode = cfg.get(cfg.getIDFor(bl));
+        for(auto& link : curNode->forwardLinks())
         {
             auto cflink = dynamic_cast<ControlFlowLink*>(&*link);
             auto dest_id = cflink->getTargetID();
-            auto dest_bl = (cfg->get(dest_id))->getBlock();
+            auto dest_bl = (cfg.get(dest_id))->getBlock();
             auto visited_iter = find(visited.begin(), visited.end(), dest_bl);
             if(visited_iter == visited.end())
                 block_stack.push(dest_bl);
@@ -1229,42 +1178,6 @@ set<Function*> Syspart::getThreadStartFunction()
         }
     }
     return found_funcs;
-}
-
-void Syspart::run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag, string function1, string function2, int reg1, int reg2, char*filename)
-{
-    auto func1 = findFunctionByName(function1);
-    if(func1 == NULL)
-    {
-	    cout<<"Function with name "<<function1<<" not found"<<endl;
-	    return;
-    }
-    auto func2 = findFunctionByName(function2);
-    if(func2==NULL){
-        cout<<"Function with name "<<function2<<" not found"<<endl;
-	    return;
-    }
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    if(direct)
-        ip_callgraph.generateDirectCallGraph();
-    else
-       ip_callgraph.generate();
-    ip_callgraph.addNssEdges();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.printCallGraphWithCallsites();
-    cout<<"ARGUMENTRES-BEGIN-FUNC1"<<endl;
-    SyspartUtility util(program, &ip_callgraph, 0);
-    util.initialize();
-    std::unordered_set<UDResult> res1;
-    util.getArgumentsPassedToFunction(func1, reg1, res1);
-
-    cout<<"ARGUMENTRES-BEGIN-FUNC2"<<endl;
-    std::unordered_set<UDResult> res2;
-    util.getArgumentsPassedToFunction(func2, reg2, res2);
 }
 
 namespace {
@@ -1782,18 +1695,6 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
         return 0;
     }
 
-    // Reachable scope
-    std::ofstream cgFile;
-    if(!cfg.saveCallgraphPath.empty())
-    {
-        cgFile.open(cfg.saveCallgraphPath);
-        if(!cgFile.is_open())
-        {
-            std::cerr << "Error: cannot open '" << cfg.saveCallgraphPath << "' for writing\n";
-            return 1;
-        }
-    }
-
     std::vector<Function*> resolvedRoots;
     if(!buildCallGraph(cfg, resolvedRoots))
         return 1;
@@ -1806,23 +1707,8 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
     auto duration = duration_cast<seconds>(stop - start);
     std::cerr << "Derived syscalls generation: " << std::dec << duration.count() << " seconds\n";
 
-    if(!cfg.saveCallgraphPath.empty())
-    {
-        if(cfg.saveCallgraphFormat == OutputFormat::Json)
-        {
-            writeCallGraphJson(cgFile, cfg, resolvedRoots, cfg.saveCallgraphDirectSyscalls);
-        }
-        else
-        {
-            ip_callgraph.printCallGraphWithCallsites(cgFile);
-        }
-        cgFile.close();
-        if(!cgFile)
-        {
-            std::cerr << "Error: failed writing callgraph to '" << cfg.saveCallgraphPath << "'\n";
-            return 1;
-        }
-    }
+    if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/true))
+        return 1;
 
     if(cfg.perFunction)
     {
@@ -1955,6 +1841,499 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
         out << "]\n";
         out << "}\n";
     }
+    return 0;
+}
+
+bool Syspart::saveCallGraphIfRequested(const syspart_cli::AnalysisConfig& cfg,
+                                       const std::vector<Function*>& resolvedRoots,
+                                       bool directSyscallsComputed)
+{
+    if(cfg.saveCallgraphPath.empty())
+        return true;
+
+    std::ofstream cgFile(cfg.saveCallgraphPath);
+    if(!cgFile.is_open())
+    {
+        std::cerr << "Error: cannot open '" << cfg.saveCallgraphPath << "' for writing\n";
+        return false;
+    }
+
+    if(cfg.saveCallgraphFormat == syspart_cli::OutputFormat::Json)
+    {
+        if(cfg.saveCallgraphDirectSyscalls && !directSyscallsComputed)
+        {
+            findDirectSyscalls();
+        }
+        writeCallGraphJson(cgFile, cfg, resolvedRoots, cfg.saveCallgraphDirectSyscalls);
+    }
+    else
+    {
+        ip_callgraph.printCallGraphWithCallsites(cgFile);
+    }
+
+    cgFile.close();
+    if(!cgFile)
+    {
+        std::cerr << "Error: failed writing callgraph to '" << cfg.saveCallgraphPath << "'\n";
+        return false;
+    }
+    return true;
+}
+
+int Syspart::runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
+{
+    using syspart_cli::OutputFormat;
+
+    std::vector<Function*> resolvedRoots;
+    if(!buildCallGraph(cfg, resolvedRoots))
+        return 1;
+
+    if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/false))
+        return 1;
+
+    struct ResolvedArgQuery {
+        Function* func;
+        int regId;
+        std::string argLabel;
+    };
+    std::vector<ResolvedArgQuery> queries;
+    queries.reserve(cfg.argQueries.size());
+
+    for(const auto& q : cfg.argQueries)
+    {
+        Function* target = nullptr;
+        if(q.isDlopenPreset)
+        {
+            target = resolveDlPresetFunction("dlopen");
+            if(target == nullptr)
+            {
+                std::cerr << "Error: could not find 'dlopen' function in loaded modules\n";
+                return 1;
+            }
+        }
+        else if(q.isDlsymPreset)
+        {
+            target = resolveDlPresetFunction("dlsym");
+            if(target == nullptr)
+            {
+                std::cerr << "Error: could not find 'dlsym' function in loaded modules\n";
+                return 1;
+            }
+        }
+        else
+        {
+            target = resolveFunctionSpec(q.funcSpec);
+            if(target == nullptr)
+            {
+                std::cerr << "Error: function '" << q.funcSpec << "' not found\n";
+                return 1;
+            }
+        }
+        queries.push_back({target, q.regId, q.argLabel});
+    }
+
+    SyspartUtility util(program, &ip_callgraph, 0);
+    util.initialize();
+
+    if(cfg.format == OutputFormat::Text)
+    {
+        util.setArgOutput(&out, nullptr);
+        for(const auto& q : queries)
+        {
+            std::unordered_set<UDResult> res;
+            util.getArgumentsPassedToFunction(q.func, q.regId, res);
+        }
+        return 0;
+    }
+
+    // Structured JSON output
+    out << "{\n";
+    out << "  \"schema_version\": 1,\n";
+    out << "  \"binary\": ";
+    writeJsonString(out, cfg.binary);
+    out << ",\n";
+    out << "  \"indirect_mode\": ";
+    writeJsonString(out, syspart_cli::indirectModeToString(cfg.indirectMode));
+    out << ",\n";
+    out << "  \"nss\": " << (cfg.resolveNss ? "true" : "false") << ",\n";
+    out << "  \"queries\": [\n";
+
+    for(size_t qi = 0; qi < queries.size(); ++qi)
+    {
+        const auto& q = queries[qi];
+        std::vector<ArgCallsiteResult> callsites;
+        util.setArgOutput(nullptr, &callsites);
+        std::unordered_set<UDResult> res;
+        util.getArgumentsPassedToFunction(q.func, q.regId, res);
+
+        out << "    {\n";
+        out << "      \"function\": ";
+        writeJsonString(out, q.func->getName());
+        out << ",\n";
+        out << "      \"arg\": ";
+        writeJsonString(out, q.argLabel);
+        out << ",\n";
+        out << "      \"reg_id\": " << std::dec << q.regId << ",\n";
+        out << "      \"callsites\": [\n";
+        for(size_t ci = 0; ci < callsites.size(); ++ci)
+        {
+            const auto& cs = callsites[ci];
+            out << "        {\"target\": ";
+            writeJsonString(out, cs.targetFunc);
+            out << ", \"caller\": ";
+            writeJsonString(out, cs.callerFunc);
+            out << ", \"callsite\": ";
+            writeHexAddrJson(out, cs.callsiteAddr);
+            out << ", \"values\": [";
+            for(size_t vi = 0; vi < cs.values.size(); ++vi)
+            {
+                const auto& v = cs.values[vi];
+                if(vi > 0) out << ", ";
+                out << "{\"type\": " << std::dec << v.type
+                    << ", \"addr\": ";
+                writeHexAddrJson(out, v.addr);
+                out << ", \"desc\": ";
+                writeJsonString(out, v.desc);
+                out << ", \"func\": ";
+                writeJsonString(out, v.funcName);
+                out << ", \"module\": ";
+                writeJsonString(out, v.moduleName);
+                out << ", \"unknown\": " << (v.isUnknown ? "true" : "false");
+                if(v.hasSymbol)
+                {
+                    out << ", \"symbol\": ";
+                    writeJsonString(out, v.symbol);
+                }
+                out << "}";
+            }
+            out << "]}";
+            if(ci + 1 < callsites.size()) out << ",";
+            out << "\n";
+        }
+        out << "      ]\n";
+        out << "    }";
+        if(qi + 1 < queries.size()) out << ",";
+        out << "\n";
+    }
+
+    out << "  ]\n";
+    out << "}\n";
+    return 0;
+}
+
+int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
+{
+    using syspart_cli::OutputFormat;
+
+    std::vector<Function*> resolvedRoots;
+    if(!buildCallGraph(cfg, resolvedRoots))
+        return 1;
+
+    NonReturnAnalysis nr;
+    nr.run(program);
+
+    Function* partFunc = resolveFunctionSpec(cfg.partitionFunc);
+    if(partFunc == nullptr)
+    {
+        std::cerr << "Error: partition function '" << cfg.partitionFunc << "' not found\n";
+        return 1;
+    }
+
+    IPCallGraphNode* partNode = ip_callgraph.getNode(partFunc);
+    if(partNode == nullptr)
+    {
+        std::cerr << "Error: partition function '" << partFunc->getName()
+                  << "' is not reachable in the constructed FCG\n";
+        return 1;
+    }
+
+    address_t partAddr = static_cast<address_t>(cfg.partitionAddr);
+    bool instrExists = false;
+    for(auto block : CIter::children(partFunc))
+    {
+        for(auto instr : CIter::children(block))
+        {
+            if(instr->getAddress() == partAddr)
+            {
+                instrExists = true;
+                break;
+            }
+        }
+        if(instrExists) break;
+    }
+    if(!instrExists)
+    {
+        std::cerr << "Error: instruction address 0x" << std::hex << partAddr
+                  << " not found in function '" << partFunc->getName() << "'\n" << std::dec;
+        return 1;
+    }
+
+    auto threadStartFns = getThreadStartFunction();
+
+    // Instruction-level CFG reachability submode (--reachable-to)
+    if(!cfg.reachableToFunc.empty())
+    {
+        if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/false))
+            return 1;
+
+        Function* targetFunc = resolveFunctionSpec(cfg.reachableToFunc);
+        if(targetFunc == nullptr)
+        {
+            std::cerr << "Error: target function '" << cfg.reachableToFunc << "' not found\n";
+            return 1;
+        }
+
+        bool isReachable = false;
+        if(ip_callgraph.getNode(targetFunc) != nullptr)
+        {
+            stack_of_nodes_visited_nodes.clear();
+            std::stack<std::pair<IPCallGraphNode*, address_t>> st;
+            std::set<std::pair<IPCallGraphNode*, address_t>> visited;
+            st.push({partNode, partAddr});
+
+            while(!st.empty())
+            {
+                auto cur = st.top();
+                st.pop();
+                if(visited.count(cur) != 0)
+                    continue;
+                visited.insert(cur);
+
+                Function* curFunc = cur.first->getFunction();
+                if(curFunc == nullptr)
+                    continue;
+
+                if(findFunctionsReachable(cur.second, curFunc, targetFunc->getName()))
+                {
+                    isReachable = true;
+                    break;
+                }
+
+                if(!curFunc->returns())
+                    continue;
+                if(threadStartFns.count(curFunc) != 0)
+                    continue;
+
+                auto parents = cur.first->getParentCallSites();
+                for(const auto& pp : parents)
+                {
+                    st.push({pp.second, pp.first});
+                }
+            }
+        }
+
+        if(cfg.format == OutputFormat::Text)
+        {
+            out << targetFunc->getName() << (isReachable ? " is reachable from " : " is not reachable from ")
+                << partFunc->getName() << "@0x" << std::hex << partAddr << std::dec << "\n";
+        }
+        else
+        {
+            out << "{\n";
+            out << "  \"schema_version\": 1,\n";
+            out << "  \"binary\": ";
+            writeJsonString(out, cfg.binary);
+            out << ",\n";
+            out << "  \"indirect_mode\": ";
+            writeJsonString(out, syspart_cli::indirectModeToString(cfg.indirectMode));
+            out << ",\n";
+            out << "  \"nss\": " << (cfg.resolveNss ? "true" : "false") << ",\n";
+            out << "  \"from_func\": ";
+            writeJsonString(out, partFunc->getName());
+            out << ",\n";
+            out << "  \"from_addr\": ";
+            writeHexAddrJson(out, partAddr);
+            out << ",\n";
+            out << "  \"target_func\": ";
+            writeJsonString(out, targetFunc->getName());
+            out << ",\n";
+            out << "  \"reachable\": " << (isReachable ? "true" : "false") << "\n";
+            out << "}\n";
+        }
+        return 0;
+    }
+
+    // Temporal syscall partitioning submode
+    findDirectSyscalls();
+    auto derivedStart = high_resolution_clock::now();
+    findDerived4();
+    auto derivedStop = high_resolution_clock::now();
+    std::cerr << "Derived syscalls generation: "
+              << std::dec << duration_cast<seconds>(derivedStop - derivedStart).count() << " seconds\n";
+
+    if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/true))
+        return 1;
+
+    partitionSize = 0;
+    partitionFns.clear();
+    std::set<int> totSyscalls;
+
+    std::stack<std::pair<IPCallGraphNode*, address_t>> st;
+    std::set<std::pair<IPCallGraphNode*, address_t>> visited;
+    st.push({partNode, partAddr});
+
+    while(!st.empty())
+    {
+        auto cur = st.top();
+        st.pop();
+        if(visited.count(cur) != 0)
+            continue;
+        visited.insert(cur);
+
+        Function* curFunc = cur.first->getFunction();
+        if(curFunc == nullptr)
+            continue;
+
+        auto s = findSyscallsAccessible(cur.second, curFunc);
+        totSyscalls.insert(s.begin(), s.end());
+
+        if(!curFunc->returns())
+            continue;
+        if(threadStartFns.count(curFunc) != 0)
+            continue;
+
+        auto parents = cur.first->getParentCallSites();
+        for(const auto& pp : parents)
+        {
+            st.push({pp.second, pp.first});
+        }
+    }
+
+    std::set<int> finiSyscalls = getSyscallsofFini();
+    totSyscalls.insert(finiSyscalls.begin(), finiSyscalls.end());
+
+    std::stack<Function*> partFnsStack;
+    for(auto* f : finiFuncs) partFnsStack.push(f);
+    for(auto* f : partitionFns) partFnsStack.push(f);
+    std::set<Function*> visitedPartitionFns;
+    while(!partFnsStack.empty())
+    {
+        Function* f = partFnsStack.top();
+        partFnsStack.pop();
+        if(visitedPartitionFns.count(f) != 0)
+            continue;
+        visitedPartitionFns.insert(f);
+
+        auto* ipNode = ip_callgraph.getNode(f);
+        if(ipNode == nullptr)
+            continue;
+
+        const auto& directCh = ipNode->getDirectChildrenRef();
+        const auto& indirectCh = ipNode->getIndirectChildrenRef();
+        for(auto bl : CIter::children(f))
+        {
+            for(auto instr : CIter::children(bl))
+            {
+                partitionSize++;
+                auto dIt = directCh.find(instr->getAddress());
+                if(dIt != directCh.end())
+                {
+                    for(auto* ip : *(dIt->second))
+                    {
+                        if(visitedPartitionFns.count(ip->getFunction()) == 0)
+                            partFnsStack.push(ip->getFunction());
+                    }
+                }
+                auto indIt = indirectCh.find(instr->getAddress());
+                if(indIt != indirectCh.end())
+                {
+                    for(auto* ip : *(indIt->second))
+                    {
+                        if(visitedPartitionFns.count(ip->getFunction()) == 0)
+                            partFnsStack.push(ip->getFunction());
+                    }
+                }
+            }
+        }
+    }
+
+    std::set<int> startSyscalls = finiSyscalls;
+    for(auto* rootFn : resolvedRoots)
+    {
+        auto* rootSys = getSysNode(rootFn);
+        if(rootSys != nullptr)
+        {
+            auto rs = getSyscalls(rootSys);
+            startSyscalls.insert(rs.begin(), rs.end());
+        }
+    }
+
+    std::set<int> filteredSyscalls;
+    std::set_difference(startSyscalls.begin(), startSyscalls.end(),
+                        totSyscalls.begin(), totSyscalls.end(),
+                        std::inserter(filteredSyscalls, filteredSyscalls.begin()));
+
+    const size_t atCount = ip_callgraph.getGlobalATList().size();
+
+    if(cfg.format == OutputFormat::Text)
+    {
+        out << "MAINLOOP " << std::dec << totSyscalls.size() << "\n";
+        out << "JSON [";
+        bool first = true;
+        for(int sysno : totSyscalls)
+        {
+            if(!first) out << ",";
+            first = false;
+            out << std::dec << sysno;
+        }
+        out << "]\n";
+        out << "MAIN " << std::dec << startSyscalls.size() << "\n";
+        out << "AT " << std::dec << atCount << "\n";
+        out << "PARTITION_SIZE " << std::dec << partitionSize << "\n";
+        return 0;
+    }
+
+    out << "{\n";
+    out << "  \"schema_version\": 1,\n";
+    out << "  \"binary\": ";
+    writeJsonString(out, cfg.binary);
+    out << ",\n";
+    out << "  \"indirect_mode\": ";
+    writeJsonString(out, syspart_cli::indirectModeToString(cfg.indirectMode));
+    out << ",\n";
+    out << "  \"nss\": " << (cfg.resolveNss ? "true" : "false") << ",\n";
+    out << "  \"partition\": {\"function\": ";
+    writeJsonString(out, partFunc->getName());
+    out << ", \"addr\": ";
+    writeHexAddrJson(out, partAddr);
+    out << "},\n";
+
+    out << "  \"allowed_syscalls\": [";
+    bool first = true;
+    for(int sysno : totSyscalls)
+    {
+        if(!first) out << ", ";
+        first = false;
+        writeJsonString(out, formatSyscallName(system_calls, sysno));
+    }
+    out << "],\n";
+
+    out << "  \"allowed_syscall_numbers\": [";
+    first = true;
+    for(int sysno : totSyscalls)
+    {
+        if(!first) out << ", ";
+        first = false;
+        out << std::dec << sysno;
+    }
+    out << "],\n";
+
+    out << "  \"filtered_syscalls\": [";
+    first = true;
+    for(int sysno : filteredSyscalls)
+    {
+        if(!first) out << ", ";
+        first = false;
+        writeJsonString(out, formatSyscallName(system_calls, sysno));
+    }
+    out << "],\n";
+
+    out << "  \"mainloop_syscall_count\": " << std::dec << totSyscalls.size() << ",\n";
+    out << "  \"main_syscall_count\": " << std::dec << startSyscalls.size() << ",\n";
+    out << "  \"filtered_syscall_count\": " << std::dec << filteredSyscalls.size() << ",\n";
+    out << "  \"at_count\": " << std::dec << atCount << ",\n";
+    out << "  \"partition_size\": " << std::dec << partitionSize << "\n";
+    out << "}\n";
     return 0;
 }
 
@@ -2343,201 +2722,6 @@ void Syspart::run9(bool direct, bool icanalysisFlag)
     }
 }
 
-/* GIVEN THE ADDRESS OF THE MAINLOOP AND THE NAME OF THE MAINLOOP FUNCTION,
-   CALCULATES ALL SYSTEM CALL ACCESSIBLE FROM THE MAIN LOOP
-   USING NORETURN ANALYSIS AND IPCALLGRAPH AND SYSCALL ANALYSIS,
-   AND PRINTS THE FILTERED SYSTEM CALLS */
-
-void Syspart::syscallsOfMainLoop(bool icanalysisFlag, string addr, string func_name)
-{
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.resolveNss(setup);
-
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    ip_callgraph.addNssEdges();
-    findDirectSyscalls();
-    findDerivedSyscalls(start_func);
-    //getSyscallInfo(start_func);
-    NonReturnAnalysis nr;
-    nr.run(program);
-
-    auto thread_start_fns = getThreadStartFunction();
-
-    set<int> tot_syscalls;
-    
-    auto func = findFunctionByName(func_name);
-    if(func == NULL)
-    {
-        cout<<"No function named "<<func_name<<" found"<<endl;
-        return;
-    }
-    auto ipnode_found = ip_callgraph.getNode(func);
-    if(ipnode_found == NULL)
-    {
-        cout<<"Sorry no ipnode found"<<endl;
-        return;
-    }
-    //auto dir = ipnode_found->getDirectChildren();
-    address_t call_addr = (address_t)stol(addr, NULL, 16);
-    stack<tuple<IPCallGraphNode*,address_t>> st;
-    tuple<IPCallGraphNode*,address_t> tup1(ipnode_found, call_addr);
-    st.push(tup1);
-    vector<tuple<IPCallGraphNode*,address_t>> visited;
-
-    while(!st.empty())
-    {
-        auto tup1 = st.top();
-        st.pop();
-        IPCallGraphNode* ipnode_found;
-        address_t call_addr;
-        tie(ipnode_found, call_addr) = tup1;
-        auto cur_func = ipnode_found->getFunction();
-        bool flag = false;
-        for(auto v : visited)
-        {
-            IPCallGraphNode* ipnode_1;
-            address_t call_addr_1;
-            tie(ipnode_1, call_addr_1) = v;
-            if(ipnode_found == ipnode_1 && call_addr == call_addr_1)
-                flag = true;
-        }
-        if(flag)
-            continue;
-        if(cur_func == NULL)
-        {
-            cout<<"No function found by name "<<cur_func->getName()<<endl;
-            return;
-        }
-        auto s = findSyscallsAccessible(call_addr,cur_func);
-
-        for(auto ss : s)
-        {
-            tot_syscalls.insert(ss);
-        }
-        visited.push_back(tup1);
-
-        if(!cur_func->returns())
-        {
-            continue;
-        }
-        if(thread_start_fns.count(cur_func) != 0)
-            continue;
-        auto p = ipnode_found->getParentCallSites();
-        for(auto pp : p)
-        {
-            tuple<IPCallGraphNode*, address_t> tup2(pp.second, pp.first);
-            st.push(tup2);
-        }
-    }
-    set<int> fini_syscalls = getSyscallsofFini();
-    for(auto fini_sys : fini_syscalls)
-        tot_syscalls.insert(fini_sys);
-
-    stack<Function*> part_fns;
-    for(auto f : finiFuncs)
-    {
-        part_fns.push(f);
-    }
-    for(auto f : partitionFns)
-    {
-        part_fns.push(f);
-    }
-    set<Function*> visitedPartitionFns;
-    while(!part_fns.empty())
-    {
-        auto f = part_fns.top();
-        part_fns.pop();
-        if(visitedPartitionFns.find(f) != visitedPartitionFns.end())
-            continue;
-        auto ip_node = ip_callgraph.getNode(f);
-        if(ip_node == NULL)
-            continue;
-        auto direct_ch = ip_node->getDirectChildren();
-        auto indirect_ch = ip_node->getIndirectChildren();
-        for(auto bl : CIter::children(f))
-        {
-            for(auto instr : CIter::children(bl))
-            {
-                partitionSize++;
-                auto d_iter = direct_ch.find(instr->getAddress());
-                if(d_iter != direct_ch.end())
-                {
-                    for(auto ip : *(d_iter->second))
-                    {
-                        //cout<<"direct func  "<<ip->getFunction()<<endl;
-                        if(visitedPartitionFns.find(ip->getFunction()) == visitedPartitionFns.end())
-                            part_fns.push(ip->getFunction());
-                    }
-                }
-                auto ind_iter = indirect_ch.find(instr->getAddress());
-                if(ind_iter != indirect_ch.end())
-                {
-                 //cout<<"IND "<<std::hex<<instr->getAddress()<<" "<<endl;
-                 for(auto ip : *(ind_iter->second))
-                 {
-                    //cout<<"indirect func  "<<ip->getFunction()<<endl;
-
-                    if(visitedPartitionFns.find(ip->getFunction()) == visitedPartitionFns.end())
-                        part_fns.push(ip->getFunction());
-
-                 }
-             }
-            }
-        }
-        visitedPartitionFns.insert(f);
-    }
-    cout<<"\nMAINLOOP "<<std::dec<<tot_syscalls.size()<<endl;
-    /*
-    cout<<"\nMAINLOOP "<<std::dec<<tot_syscalls.size()<<" : (";
-    
-    for(auto i : tot_syscalls)
-    {
-        cout<<system_calls[i]<<" ";
-    }
-    cout<<") ";
-    */
-    cout<<"JSON [";
-    int j=0;
-    for(auto i : tot_syscalls)
-    {
-        if(j != 0)
-            cout<<",";
-        cout<<std::dec<<i;
-        j++;
-    }
-    cout<<"]"<<endl;
-    /***************** FILTERED SYSTEM CALLS *******************/
-    auto sys_node = getSysNode(start_func);
-    if(sys_node == NULL)
-        return;
-    set<int> start_syscalls;
-    set<int> filtered_syscalls;
-    for(auto d : sys_node->direct_syscalls)
-    {
-        start_syscalls.insert(d);
-    }
-    for(auto d : sys_node->derived_syscalls)
-    {
-        start_syscalls.insert(d);
-    }
-    for(auto fini_sys : fini_syscalls)
-        start_syscalls.insert(fini_sys);
-    set_difference(start_syscalls.begin(), start_syscalls.end(), tot_syscalls.begin(), tot_syscalls.end(), std::inserter(filtered_syscalls, filtered_syscalls.begin()));
-    cout<<"\nMAIN "<<std::dec<<start_syscalls.size()<<endl;
-    cout<<"\nAT "<<std::dec<<(ip_callgraph.getGlobalATList()).size()<<endl;
-    /*cout<<"The system calls which are filtered because of temporal specialization are : "<<endl;
-    for(auto s : filtered_syscalls)
-    {
-        cout<<system_calls[s]<<" ";
-    }
-    cout<<endl;*/
-    cout<<"PARTITION_SIZE "<<partitionSize<<endl;
-}
-
 /**** PRINT ONLY INDIRECT EDGES OF CALLGRAPH ********/
 void Syspart::run12(bool direct, bool icanalysisFlag)
 {
@@ -2554,28 +2738,6 @@ void Syspart::run12(bool direct, bool icanalysisFlag)
     ip_callgraph.addNssEdges();
     ip_callgraph.printIndirectEdges();
       
-}
-
-void Syspart::getArgumentValue(bool icanalysisFlag, string function, int reg, char* filename)
-{
-    auto func = findFunctionByName(function);
-    if(func == NULL)
-    {
-	    cout<<"Function with name "<<function<<" not found"<<endl;
-	    return;
-    }
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    //ip_callgraph.resolveNss(setup);
-    ip_callgraph.setIcanalysis(icanalysisFlag);
-    ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    //ip_callgraph.addNssEdges();
-    SyspartUtility util(program, &ip_callgraph, 0);
-    util.initialize();
-    std::unordered_set<UDResult> res;
-    util.getArgumentsPassedToFunction(func, reg , res);
 }
 
 void Syspart::printAICT(bool icanalysisFlag)

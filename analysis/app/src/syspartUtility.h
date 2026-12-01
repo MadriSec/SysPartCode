@@ -151,6 +151,26 @@ struct FPath
 	}
 };
 
+struct ArgResolvedValue
+{
+	int type = 0;
+	address_t addr = 0;
+	std::string desc;
+	std::string funcName;
+	std::string moduleName;
+	bool isUnknown = false;
+	bool hasSymbol = false;
+	std::string symbol;
+};
+
+struct ArgCallsiteResult
+{
+	std::string targetFunc;
+	std::string callerFunc;
+	address_t callsiteAddr = 0;
+	std::vector<ArgResolvedValue> values;
+};
+
 class SyspartUtility
 {
 	public :
@@ -165,6 +185,11 @@ class SyspartUtility
 
 		}
 		void initialize();
+		void setArgOutput(std::ostream* textOut, std::vector<ArgCallsiteResult>* structuredOut = nullptr)
+		{
+			this->argTextOut = textOut;
+			this->argResultSink = structuredOut;
+		}
 		void getArgumentsPassedToFunction(Function* func, int reg, std::unordered_set<UDResult>& results_out);		
 		void findRegDef(Function* func, UDState *state, int reg, std::unordered_set<UDResult>& results_out);
 		bool findIndirectCallTargets(IPCallGraphNode* n);
@@ -194,6 +219,8 @@ class SyspartUtility
 		std::unordered_map<address_t, std::vector<Function*>> addrToFuncs;
 		bool addrIndexBuilt = false;
 		void ensureAddrIndex();
+		std::ostream* argTextOut = nullptr;
+		std::vector<ArgCallsiteResult>* argResultSink = nullptr;
 
 		void getArgumentsPassedToFunction_helper(Function* func, int reg, std::unordered_set<UDResult>& results_out);
 	    	void findRegDef_helper(Function* func, UDState *state, int reg, std::unordered_set<UDResult>& results_out);

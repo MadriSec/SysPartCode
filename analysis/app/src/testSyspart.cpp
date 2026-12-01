@@ -36,6 +36,16 @@ int main(int argc, char* argv[])
         out = &outFile;
     }
 
+    if(!cfg.saveCallgraphPath.empty())
+    {
+        std::ofstream probe(cfg.saveCallgraphPath);
+        if(!probe.is_open())
+        {
+            std::cerr << "Error: cannot open '" << cfg.saveCallgraphPath << "' for writing\n";
+            return 1;
+        }
+    }
+
     auto start = high_resolution_clock::now();
 
     EgalitoInterface egalito(/*verboseLogging=*/cfg.verbose, /*useLoggingEnvVar=*/true);
@@ -53,8 +63,13 @@ int main(int argc, char* argv[])
     sp.setConductorSetup(egalito.getSetup());
     sp.setProgram(prog);
 
+    bool needSaveCgSyscalls = (!cfg.saveCallgraphPath.empty() &&
+                               cfg.saveCallgraphFormat == OutputFormat::Json &&
+                               cfg.saveCallgraphDirectSyscalls);
     bool needSyscallMap = (cfg.command == Command::Syscalls) ||
-                          (cfg.format == OutputFormat::Json && cfg.includeDirectSyscalls);
+                          (cfg.command == Command::Callgraph && cfg.format == OutputFormat::Json && cfg.includeDirectSyscalls) ||
+                          (cfg.command == Command::Partition && cfg.reachableToFunc.empty()) ||
+                          needSaveCgSyscalls;
     if(needSyscallMap)
     {
         sp.populateSyscallMap();
@@ -68,6 +83,12 @@ int main(int argc, char* argv[])
             break;
         case Command::Syscalls:
             rc = sp.runSyscalls(*out, cfg);
+            break;
+        case Command::Args:
+            rc = sp.runArgs(*out, cfg);
+            break;
+        case Command::Partition:
+            rc = sp.runPartition(*out, cfg);
             break;
     }
 

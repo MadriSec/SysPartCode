@@ -52,16 +52,21 @@ class Syspart
 	    Function* findFunctionByName(string fname);
 	    Function* findFunctionByAddress(address_t addr);
 	    Function* resolveFunctionSpec(const std::string& spec);
+	    Function* resolveDlPresetFunction(const std::string& baseName);
 	    Module* resolveModule(const std::string& name);
 	    bool buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector<Function*>& resolvedRoots);
 	    void writeCallGraphJson(std::ostream& out, const syspart_cli::AnalysisConfig& cfg,
 	                            const std::vector<Function*>& resolvedRoots, bool includeDirectSyscalls);
+	    bool saveCallGraphIfRequested(const syspart_cli::AnalysisConfig& cfg,
+	                                  const std::vector<Function*>& resolvedRoots,
+	                                  bool directSyscallsComputed);
 	    int runCallgraph(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
 	    int runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
+	    int runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
+	    int runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
 		void getCallPath(IPCallGraphNode* n, int depth, set<IPCallGraphNode*> *visited, set<Function*> atlist);
 		void printAllFunctions();
 		void ifPathExists(string start,string end, bool icanalysisFlag);
-		void getArgumentValue(bool icanalysisFlag, string function, int reg, char* filename);
 		//System call related methods
 		
 		void populateSyscallMap();
@@ -79,7 +84,6 @@ class Syspart
 		set<int> getSyscalls(SysNode* sysnode);
 		set<int> getSyscallsofFini();
 		set<int> getSyscallsofInit();
-		void isFunctionReachable(string address, string start, string end, bool icanalysisFlag);
 		bool findFunctionsReachable(address_t addr, Function* func, string end);
 
 		//Thread related functions
@@ -89,7 +93,6 @@ class Syspart
 		bool ifForkInvoked();
 
 		//Methods that implement experimental analysis
-		void run_fcg_with_argument_resolution(bool direct, bool icanalysisFlag, string function1, string function2, int reg1, int reg2, char*filename);
 		void run5(bool direct, bool icanalysisFlag);
 
 		void run6(bool direct, bool icanalysisFlag);
@@ -97,7 +100,6 @@ class Syspart
 		void run7(bool direct, bool icanalysisFlag, string fname);
 		void run8(bool direct, bool icanalysisFlag, vector<string> funcs);
 		void run9(bool direct, bool icanalysisFlag);
-		void syscallsOfMainLoop(bool icanalysisFlag, string addr, string func_name);
 		void run12(bool direct, bool icanalysisFlag);
 		void getPartitionSize(bool direct, bool icanalysisFlag, string fname);
 		void printAICT(bool icanalysisFlag);	//Average Indirect Call Target
