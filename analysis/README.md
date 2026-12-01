@@ -7,7 +7,7 @@ The `analysis/` directory contains everything needed to statically and dynamical
 | Path | Component | Purpose |
 | --- | --- | --- |
 | [app/](app/README.md) | Core Analysis Engine | Builds `syspart` and `loops` binaries on top of `libegalito.so`; orchestrates callgraph construction, indirect-call refinement, syscall reachability, loop detection, noreturn analysis, and NSS resolution. |
-| [app/src/scripts/](app/src/scripts/README.md) | Workflow & Post-Processing Scripts | End-to-end syscall pipelines (`compute_syscalls*.sh`), JSON callgraph compression, BFS reachability, Pin output parser, and `main` discovery. |
+| [app/src/scripts/](app/src/scripts/README.md) | Workflow & Post-Processing Scripts | Unified offline query CLI (`syspart_post.py`), end-to-end syscall pipelines (`compute_syscalls*.sh`), Pin output parser, and `main` discovery. |
 | [app/src/dlanalysis/](app/src/dlanalysis/README.md) | Dynamic Library (`dlopen`/`dlsym`) Analysis | Static value-flow argument resolution, symbol-to-library matching, Mermaid callgraph tracing, and dynamic `LD_PRELOAD` / `LD_AUDIT` tracers. |
 | [app/src/pintool/](app/src/pintool/README.md) | Serving-Phase Loop Profiler | Intel Pin tool (`timeofouterloop.cpp`) and workload generators (`server_request_scripts/`) to identify the dominant serving loop at runtime. |
 | [tools/](tools/README.md) | External Tooling | Egalito binary analysis/rewriting framework (Git submodule) and Intel Pin 3.11 archive. |
@@ -42,11 +42,11 @@ flowchart TD
     PIN -->|"per-thread <tid>_<pid>"| PARSE_PIN
     PARSE_PIN -->|"(func_name, partition_addr)"| SYSPART
     BIN --> DL_STATIC
-    DL_STATIC -->|"syspart -a 6"| SYSPART
-    DL_STATIC -->|"matched lib/sym"| SYSPART
+    DL_STATIC -->|"syspart args --dlopen/--dlsym"| SYSPART
+    DL_STATIC -->|"--dlsym-file"| SYSPART
     BIN --> DL_DYN
-    SYSPART -->|"mode 23/24/25"| COMPUTE
-    SYSPART -->|"mode 2 -> syscalls.json"| ENFORCE
+    SYSPART -->|"syscalls / callgraph JSON"| COMPUTE
+    SYSPART -->|"partition -> syscalls.json"| ENFORCE
     PARSE_PIN -->|"(func_name, partition_addr)"| ENFORCE
 ```
 
@@ -61,8 +61,8 @@ Both produce symlinked executables `analysis/app/syspart` and `analysis/app/loop
 
 ## Quick Navigation for Developers & Agents
 
-- **Looking for CLI flags or `-a <mode>` behavior?** Read [analysis/app/README.md](app/README.md) (`testSyspart.cpp` & `syspart.cpp`).
+- **Looking for CLI subcommands or option behavior?** Read [analysis/app/README.md](app/README.md) (`cli.h`/`cli.cpp`, `testSyspart.cpp`, `syspart.cpp`).
 - **Debugging indirect call resolution or callgraph edges?** See `IPCallGraph` and `SyspartUtility` in [analysis/app/README.md](app/README.md).
-- **Running the scalable syscall extraction pipeline?** See [analysis/app/src/scripts/README.md](app/src/scripts/README.md).
+- **Running offline callgraph post-processing or syscall pipelines?** See [analysis/app/src/scripts/README.md](app/src/scripts/README.md).
 - **Investigating `dlopen`/`dlsym` resolution?** See [analysis/app/src/dlanalysis/README.md](app/src/dlanalysis/README.md).
 - **Profiling server main loops with Pin?** See [analysis/app/src/pintool/README.md](app/src/pintool/README.md).

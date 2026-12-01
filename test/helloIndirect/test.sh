@@ -1,7 +1,7 @@
 #!/bin/bash
 echo "Running helloIndirect/test.sh"
 
-LD_LIBRARY_PATH=hello ../analysis/app/syspart -p helloIndirect/main -s main -i -a 1 > helloIndirect/hello.out
+LD_LIBRARY_PATH=hello ../analysis/app/syspart callgraph helloIndirect/main --format text > helloIndirect/hello.out
 
 grep -q '^DIRECT.*executable.*printHello.*module-libhello.so' helloIndirect/hello.out
 direct_printHello_link=$?

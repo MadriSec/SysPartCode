@@ -8,11 +8,12 @@ This directory contains shell and Python scripts that wrap `./syspart` for scala
 
 | Script | Language | Primary Role |
 | --- | --- | --- |
-| `compute_syscalls.sh` | Bash | Main scalable pipeline: generates `callgraph.json` + reachable syscalls (with optional call-path logging). |
-| `compute_syscalls_updated.sh` | Bash | Fast single-invocation C++ pipeline using `syspart -a 27` (`findDerived4`). |
-| `compute_syscalls_allfuncs.sh` | Bash | Computes syscalls reachable from **all** functions in the binary and its libraries (`syspart -a 28`). |
-| `parse_callgraph_to_json.py` | Python 3 | Streaming compressor converting raw `syspart` callgraph lines into deduplicated JSON with `callee_groups`. |
-| `getsyscalls.py` | Python 3 | BFS reachability over `callgraph.json` + direct syscalls, with optional shortest-path logging. |
+| `syspart_post.py` | Python 3 | Unified zero-dependency post-processing CLI for compact `syspart callgraph` JSON (10 subcommands). |
+| `compute_syscalls.sh` | Bash | Main scalable pipeline: generates compact `callgraph.json` + reachable syscalls (with optional `--log` shortest-path tracing). |
+| `compute_syscalls_updated.sh` | Bash | Fast single-invocation C++ pipeline using `syspart syscalls --entry-file`. |
+| `compute_syscalls_allfuncs.sh` | Bash | Computes syscalls reachable from **all** functions in the binary and its libraries (`syspart syscalls --all-entries`). |
+| `parse_callgraph_to_json.py` | Python 3 | *(Legacy)* Streaming compressor for 8-column text callgraphs; superseded by native `syspart callgraph` JSON. |
+| `getsyscalls.py` | Python 3 | *(Legacy)* BFS reachability over legacy `parse_callgraph_to_json.py` JSON; superseded by `syspart_post.py syscalls`. |
 | `parse_pinout.sh` | Bash | Post-processes per-thread Pin output files to extract the dominant serving loop and concurrency model. |
 | `findmain.sh` | Bash | Recovers the address of `main()` in stripped binaries via `__libc_start_main` relocation + `objdump`. |
 | `convert_sysno_to_name.py` | Python 3 | Translates a file of x86-64 syscall numbers (one per line) into syscall names. |
@@ -21,39 +22,58 @@ This directory contains shell and Python scripts that wrap `./syspart` for scala
 
 ## Detailed Component Reference
 
-### 1. Syscall Extraction Pipelines
+### 1. Unified Callgraph Post-Processing (`syspart_post.py`)
+
+```bash
+python3 src/scripts/syspart_post.py <subcommand> <callgraph.json|-> [options]
+```
+
+Operates directly on the compact JSON emitted by `syspart callgraph` (or `--save-callgraph`), using a virtual `AT_HUB` node during BFS so queries run in `O(|V| + |E_compact|)` without expanding `|unresolved_icalls| x |global_at|` edges. All subcommands support `-f, --format text|json` and `-` for `stdin`.
+
+| Subcommand | Purpose | Key Options |
+| --- | --- | --- |
+| `syscalls` | Reachable syscalls from roots, `--entry`, `--entry-file`, or `--all`. | `--log <path>` (shortest witness paths), `--entry`, `--entry-file`, `--all` |
+| `diff` | Filtered syscalls: `syscalls(--from) - syscalls(--exclude)`. | `--from <fn>`, `--exclude <fn>` |
+| `aict` | Average Indirect Call Target (overall + executable-only) and global AT count (safe on 0 indirect calls). | `-f text\|json` |
+| `edges` | Export edges filtered by `--type direct\|indirect\|indirect-resolved\|all` or `--module`. | `--type`, `--module` |
+| `trace` | Trace direct-parent call paths from `--func` upward toward `--root`, flagging AT and indirect callers. | `--func`, `--root` |
+| `at-syscalls` | Direct syscalls reachable via direct edges from each function in `global_at`. | `-f text\|json` |
+| `path` | Reachability check and shortest call path between `--from` and `--to`. | `--from`, `--to` |
+| `module-syscalls` | Direct syscalls of a specific module. | `--module <name>` |
+| `partition-size` | Total instruction count across `--func` and all transitively reachable functions. | `--func <name>` |
+| `functions` | List functions in the callgraph, optionally filtered by `--module` or `--at-only`. | `--module`, `--at-only` |
+
+---
+
+### 2. Syscall Extraction Pipelines
 
 #### `compute_syscalls.sh`
 ```bash
 cd analysis/app
 src/scripts/compute_syscalls.sh <BINARY> <OUT_DIR> <START_FUNCS_FILE> [--log]
 ```
-Runs four steps:
-1. `./syspart -p $APP -s <first_func> -a 25` -> `$OUT/allfunctions.txt`
-2. `./syspart -p $APP -s <first_func> -a 24` -> `$OUT/syscalls_with_callsites.txt`
-3. `./syspart -p $APP -s $(realpath $STARTFILE) -i -a 23 | python3 src/scripts/parse_callgraph_to_json.py - $OUT/callgraph.json`
-4. Resolves each start function name to `<name>_<hex_addr>` in `$OUT/startfuncs_with_addr.txt` (by matching against `allfunctions.txt`) and runs `getsyscalls.py` -> `$OUT/syscalls.txt` (and `$OUT/logfile.txt` if `--log` is passed).
-
-- **Note:** The `--help` text mentions `callgraph.txt`, but the script pipes directly into `parse_callgraph_to_json.py` and writes `callgraph.json`.
+- Without `--log`: runs a single pass `./syspart syscalls "$APP" --entry-file "$STARTFILE" --save-callgraph "$OUT/callgraph.json" -o "$OUT/syscalls.txt"`.
+- With `--log`: runs `./syspart callgraph "$APP" --entry-file "$STARTFILE" -o "$OUT/callgraph.json"` followed by `python3 src/scripts/syspart_post.py syscalls "$OUT/callgraph.json" --log "$OUT/logfile.txt" > "$OUT/syscalls.txt"`.
 
 #### `compute_syscalls_updated.sh`
 ```bash
 cd analysis/app
 src/scripts/compute_syscalls_updated.sh <BINARY> <OUT_DIR> <START_FUNCS_FILE>
 ```
-Runs `./syspart -p $APP -s $(realpath $STARTFILE) -i -a 27 > $OUT/syscalls.txt`. Faster and avoids intermediate JSON files, but does **not** emit `callgraph.json` or support `--log` path tracing (the `--log` flag is parsed but unused).
+Runs `./syspart syscalls "$APP" --entry-file "$STARTFILE" -o "$OUT/syscalls.txt"`. Faster when `callgraph.json` and `--log` path traces are not needed.
 
 #### `compute_syscalls_allfuncs.sh`
 ```bash
 cd analysis/app
-bash src/scripts/compute_syscalls_allfuncs.sh <BINARY> <OUT_DIR>
+src/scripts/compute_syscalls_allfuncs.sh <BINARY> <OUT_DIR>
 ```
-Runs `./syspart -p $APP -s all -i -a 28 > $OUT/syscalls.txt`.
-- **Quirks:** Missing a `#!/bin/bash` shebang line (invoke with `bash` explicitly); `--log` is parsed but unused.
+Runs `./syspart syscalls "$APP" --all-entries -o "$OUT/syscalls.txt"`.
 
 ---
 
-### 2. Callgraph Serialization & Reachability
+### 3. Legacy Callgraph Serialization & Reachability
+
+*(Kept for backward compatibility with older workflows; prefer `syspart callgraph` JSON + `syspart_post.py` for new analyses.)*
 
 #### `parse_callgraph_to_json.py`
 ```bash
@@ -86,7 +106,7 @@ Loads the callgraph into a `DirectedGraph` (nodes formatted as `<func_name>_<hex
 
 ---
 
-### 3. Dynamic Profiling Helper
+### 4. Dynamic Profiling Helper
 
 #### `parse_pinout.sh`
 ```bash
@@ -101,13 +121,13 @@ Iterates over per-thread Pin trace files (`<tid>_<pid>`) inside `<OUTDIR>/pin`:
 
 ---
 
-### 4. Standalone Utilities
+### 5. Standalone Utilities
 
 #### `findmain.sh`
 ```bash
 analysis/app/src/scripts/findmain.sh <BINARY>
 ```
-Finds the relocation entry for `__libc_start_main` via `readelf -r`, inspects the preceding instruction in `objdump -d` loading `%rdi`, and extracts the address of `main()` (useful for stripped binaries where `-s main` fails and `-s 0x<addr>` is needed).
+Finds the relocation entry for `__libc_start_main` via `readelf -r`, inspects the preceding instruction in `objdump -d` loading `%rdi`, and extracts the address of `main()` (useful for stripped binaries where `--entry main` fails and `--entry 0x<addr>` is needed).
 
 #### `convert_sysno_to_name.py`
 ```bash

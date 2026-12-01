@@ -38,9 +38,9 @@ dlsym_default=$(cat "$script_dir/../dlsym.txt")
 dlopen=$(resolve_dynsym "$BINARY" "$dlopen_default")
 dlsym=$(resolve_dynsym "$BINARY" "$dlsym_default")
 
-"$script_dir/../../../syspart" -p "${BINARY}" -i -s main -a 6,"${dlopen}",7 > "$DLOUT/dlopen_static.txt" && echo OK
+"$script_dir/../../../syspart" args "${BINARY}" --dlopen --no-nss -o "$DLOUT/dlopen_static.txt" && echo OK
 
-"$script_dir/../../../syspart" -p "${BINARY}" -i -s main -a 6,"${dlsym}",6 > "$DLOUT/dlsym_static.txt" && echo OK
+"$script_dir/../../../syspart" args "${BINARY}" --dlsym --no-nss -o "$DLOUT/dlsym_static.txt" && echo OK
 
 python3 process_result.py "$DLOUT/dlopen_static.txt" "${dlopen}" > "$DLOUT/dlopen_args.txt" && echo OK
 

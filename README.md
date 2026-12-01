@@ -13,8 +13,8 @@ Each functional unit in the repository has its own `README.md` detailing archite
 | Component | Path | What It Covers |
 | --- | --- | --- |
 | Analysis Subsystem | [analysis/README.md](analysis/README.md) | High-level architecture and end-to-end static/dynamic analysis data flow. |
-| Core Analysis Engine | [analysis/app/README.md](analysis/app/README.md) | `syspart` & `loops` C++ engine (`testSyspart.cpp`, `syspart`, `ipcallgraph`, `syspartUtility`, `loopanalysis`, `nonreturnAnalysis`, `nss`) and full `-a` mode reference (`1`–`28`, `100`). |
-| Workflow & Helper Scripts | [analysis/app/src/scripts/README.md](analysis/app/src/scripts/README.md) | Scalable syscall pipelines (`compute_syscalls*.sh`), JSON callgraph compressor, BFS reachability, Pin parser, `findmain.sh`. |
+| Core Analysis Engine | [analysis/app/README.md](analysis/app/README.md) | `syspart` & `loops` C++ engine (`cli`, `testSyspart`, `syspart`, `ipcallgraph`, `syspartUtility`, `loopanalysis`, `nonreturnAnalysis`, `nss`) and subcommand CLI reference. |
+| Workflow & Helper Scripts | [analysis/app/src/scripts/README.md](analysis/app/src/scripts/README.md) | Unified post-processing CLI (`syspart_post.py`), scalable syscall pipelines (`compute_syscalls*.sh`), Pin parser, `findmain.sh`. |
 | Dynamic Library Analysis | [analysis/app/src/dlanalysis/README.md](analysis/app/src/dlanalysis/README.md) | Static `dlopen`/`dlsym` VFA & symbol-to-library matching, Mermaid FCG tracer, and `LD_PRELOAD` / `LD_AUDIT` dynamic tracers. |
 | Serving-Phase Loop Profiler | [analysis/app/src/pintool/README.md](analysis/app/src/pintool/README.md) | Intel Pin tool (`timeofouterloop.cpp`) and server workload scripts (`server_request_scripts/`). |
 | External Tools | [analysis/tools/README.md](analysis/tools/README.md) | Egalito submodule build variants and Intel Pin 3.11 setup. |
@@ -124,65 +124,54 @@ This workflow does not produce results for dynamically loaded libraries. See [Dy
 
 ### Generate a callgraph
 
-Use static analysis to generate the callgraph of an application and its dependent libraries:
+Use static analysis to generate the interprocedural function call graph (FCG) of an application and its dependent libraries:
 
 ```bash
-./syspart -p $BINARY -s $MAIN -a 1
+./syspart callgraph $BINARY --entry $MAIN -o callgraph.json
 ```
 
-Here, `$BINARY` is the binary name, and `$MAIN` is the name or address of the function from which the callgraph is computed, usually `main()`. Addresses must be hexadecimal values beginning with `0x`.
+Here, `$BINARY` is the binary path, and `$MAIN` is the name or hex address (`0x...`) of the root function (defaults to `main`). By default, `callgraph` enables SysPart's indirect-call refinement (`--indirect refine`) and glibc NSS resolution, and writes a compact, deterministic JSON representation (`schema_version: 1`). Pass `--format text` for the 8-column edge listing, `--indirect at` for unrefined address-taken targets, or `--indirect none` (`-g`) for direct edges only.
 
-By default, indirect calls target address-taken functions. The `-i` option performs SysPart's FCG refinement by pruning the address-taken list and resolving indirect calls. Run `./syspart --help` for more options.
+### Subcommands & Post-Processing
 
-### Analysis modes
-
-The `-a` option selects the analysis to run. Its value is a mode number followed by a comma-separated argument list:
+`syspart` uses a subcommand-based CLI:
 
 ```bash
-./syspart -p $BINARY -s $START_FUNCTION -a <mode>[,<arg1>,<arg2>,...]
+./syspart <command> <binary> [options]
 ```
 
-The start function supplied with `-s` is normally `main`. For modes that accept a function address, use a hexadecimal address beginning with `0x`. Use `*` where a mode explicitly accepts all functions.
+| Command | Purpose | Key Options |
+| --- | --- | --- |
+| `callgraph` | Build and export the FCG (`json` default, or `text`). | `--entry`, `--entry-file`, `--all-entries`, `--module`, `--indirect`, `--no-nss`, `--dlsym-file`, `--format`, `-o` |
+| `syscalls` | Compute reachable or direct system calls. | `--scope <reachable\|direct>`, `--func`, `--per-function`, `--save-callgraph`, `--format <text\|json>`, `-o` |
+| `args` | Resolve concrete argument values passed to functions via backward VFA. | `--func` + `--arg` (`1..6`, register name, or `reg:<N>`), `--query <fn>:<arg>`, `--dlopen`, `--dlsym`, `--save-callgraph`, `--format` |
+| `partition` | Compute temporal post-partition syscalls or instruction-level CFG reachability. | `--func`, `--addr <0xaddr>`, `--reachable-to <fn>`, `--save-callgraph`, `--format <json\|text>`, `-o` |
 
-| Mode | Description | Arguments |
-| ---: | --- | --- |
-| 1 | Print the callgraph. | None |
-| 2 | Print system calls filtered at a partition point. | `partition_point_address,func_name` |
-| 3 | Print the difference between system calls accessible from the start function and from a specific function. | `func_name` |
-| 4 | Print the global address-taken-function list. | None |
-| 5 | Print AICT (Average Indirect Call Target). | None |
-| 6 | Print possible values passed as arguments to a function. | `func_name,register_id` |
-| 7 | Print system call information for one function or all functions. | `func_name` or `*` |
-| 9 | Print a callgraph containing only indirect edges. | None |
-| 10 | Report whether an indirect call exists on a path, or trace paths back to `main`. | List of functions |
-| 11 | Check whether `func2` is reachable from an instruction in `func1`. | `addr,func1,func2` |
-| 12 | Find system calls after including modules of `dlsym()` functions. | Output file from dlsym analysis |
-| 13 | Print the number of noreturn functions with and without SysPart's noreturn analysis. | None |
-| 14 | Print system calls directly invoked from address-taken functions. | None |
-| 15 | Check whether a path exists between two functions. | `startfunc,endfunc` |
-| 16 | Print direct system calls of a module. | `modulename` |
-| 17 | Print the callgraph of a module. | `modulename` |
-| 18 | Print the number of instructions in a function. | `functionname` |
-| 19 | Report whether `fork()` and `pthread()` functions are invoked. | None |
-| 23 | Print the callgraph from start functions listed in a file passed to `-s`. | Start-function file |
-| 24 | Print direct system calls. | None |
-| 25 | Print all functions with their addresses and modules. | None |
-| 26 | Print the disassembly of a function. | `functionname` |
-| 27 | Print system calls reachable from start functions listed in a file passed to `-s`. | Start-function file |
-| 28 | Print system calls reachable from all functions in the binary and its libraries. | None |
-
-#### Common analysis flags
+#### Shared analysis flags
 
 | Option | Purpose |
 | --- | --- |
-| `-p PROG` | Binary program to analyze. |
-| `-s STARTFN` | Root function name or address. An address must begin with `0x`. For modes 23 and 27, this is a file containing start functions. |
-| `-i` | Enable indirect-call-target analysis and FCG refinement. |
-| `-g` | Construct an FCG with direct edges only. Indirect edges are included by default. |
-| `-l` | Enable logging. |
-| `-h`, `--help` | Print the complete command-line help. |
+| `-s, --entry <name\|0xaddr>` | Root function name or hex address (repeatable; defaults to `main`). |
+| `--entry-file <path>` | File with root function names or hex addresses (one per line; relative paths supported). |
+| `--all-entries` | Use all functions across all loaded modules as FCG roots. |
+| `--module <name>` | Restrict roots (or direct syscalls) to a single module. |
+| `--indirect <refine\|at\|none>` | Indirect edge model: `refine` (default, `-i`), unrefined `at`, or direct-only `none` (`-g`). |
+| `--no-nss` | Disable glibc NSS backend resolution (enabled by default). |
+| `--dlsym-file <path>` | Load extra `dlsym` libraries and symbols (4-column format) into the FCG. |
+| `--save-callgraph <path>` | Export the constructed FCG in the same pass (supported on `syscalls`, `args`, `partition`). |
+| `-o, --output <path>` | Write primary output to a file instead of `stdout`. |
+| `-v, --verbose` | Enable verbose Egalito logging. |
+| `-h, --help` | Print command-line help (`./syspart <command> --help` for details). |
 
-For the authoritative option list and usage syntax, run `./syspart --help` from `analysis/app`.
+#### Graph post-processing (`syspart_post.py`)
+
+Pure graph queries run offline over the compact `callgraph.json` without re-invoking Egalito:
+
+```bash
+python3 src/scripts/syspart_post.py <subcommand> callgraph.json [options]
+```
+
+Supported subcommands: `syscalls` (with `--log` shortest-path tracing), `diff`, `aict`, `edges`, `trace`, `at-syscalls`, `path`, `module-syscalls`, `partition-size`, and `functions`. See [analysis/app/src/scripts/README.md](analysis/app/src/scripts/README.md) for usage details, and [Migrating from Legacy `-a` Modes](analysis/app/README.md#migrating-from-legacy--a-modes) for a mapping from old `-a <mode>` invocations.
 
 ### Dynamic library profiling
 
@@ -294,24 +283,36 @@ This produces `$OUTDIR/pin.out`, with one line for the serving phase of each ser
 To find system calls reachable from a program point at address `$addr` within function `$func`:
 
 ```bash
-./syspart -p $BINARY -i -s main -a 2,$addr,$func > syscalls.out
+./syspart partition $BINARY --func $func --addr $addr -o partition.json
+```
 
-grep 'JSON' syscalls.out | awk {'print $2'} > syscalls.json
-grep 'PARTITION_SIZE' syscalls.out | awk {'print $2'} > partition_size.out
-grep -w 'MAIN' syscalls.out | awk {'print $2'} > main_syscalls.out
-grep -w 'MAINLOOP' syscalls.out | awk {'print $2'} > mainloop_syscalls.out
+The JSON output contains `allowed_syscall_numbers` (for `skip_list_filter.py`), `allowed_syscalls`, `main_syscalls`, `filtered_syscalls`, `at_syscalls`, and `partition_size`. To extract the JSON array of allowed syscall numbers for the enforcement filter generator:
+
+```bash
+python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["allowed_syscall_numbers"]))' partition.json > syscalls.json
+```
+
+For legacy line-oriented output (`MAINLOOP`, `JSON [...]`, `MAIN`, `AT`, `PARTITION_SIZE`), pass `--format text`:
+
+```bash
+./syspart partition $BINARY --func $func --addr $addr --format text > syscalls.out
+
+grep 'JSON' syscalls.out | awk '{print $2}' > syscalls.json
+grep 'PARTITION_SIZE' syscalls.out | awk '{print $2}' > partition_size.out
+grep -w 'MAIN' syscalls.out | awk '{print $2}' > main_syscalls.out
+grep -w 'MAINLOOP' syscalls.out | awk '{print $2}' > mainloop_syscalls.out
 ```
 
 To find system calls reachable from a specific function `$func`:
 
 ```bash
-./syspart -p $BINARY -i -s main -a 7,$func
+./syspart syscalls $BINARY --func $func
 ```
 
-To find system calls reachable from all functions:
+To emit per-function direct and reachable system calls as JSON for every function in the FCG:
 
 ```bash
-./syspart -p $BINARY -i -s main -a 7,*
+./syspart syscalls $BINARY --per-function -o per_func_syscalls.json
 ```
 
 ### Enforce a system call filter

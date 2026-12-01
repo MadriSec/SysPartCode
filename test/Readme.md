@@ -33,8 +33,8 @@ cd test
 
 | Test | Command Under Test | Assertions |
 | --- | --- | --- |
-| `hello/test.sh` | `LD_LIBRARY_PATH=hello ../analysis/app/syspart -p hello/main -s main -i -a 1` | Confirms `DIRECT` edge from executable to `printHello` in `module-libhello.so` **and** `DIRECT` edge from `printHello` in `libhello.so` to `module-libstdc++.so.6`. |
-| `helloIndirect/test.sh` | `LD_LIBRARY_PATH=hello ../analysis/app/syspart -p helloIndirect/main -s main -i -a 1` | Confirms there is **no** `DIRECT` edge from executable to `printHello` in `module-libhello.so` (call stays indirect), while `libhello.so` -> `module-libstdc++.so.6` direct linkage is still present. |
+| `hello/test.sh` | `LD_LIBRARY_PATH=hello ../analysis/app/syspart callgraph hello/main --format text` | Confirms `DIRECT` edge from executable to `printHello` in `module-libhello.so` **and** `DIRECT` edge from `printHello` in `libhello.so` to `module-libstdc++.so.6`. |
+| `helloIndirect/test.sh` | `LD_LIBRARY_PATH=hello ../analysis/app/syspart callgraph helloIndirect/main --format text` | Confirms there is **no** `DIRECT` edge from executable to `printHello` in `module-libhello.so` (call stays indirect), while `libhello.so` -> `module-libstdc++.so.6` direct linkage is still present. |
 | `helloDynamic/test.sh` | `../analysis/app/src/dlanalysis/static/run_dlanalysis.sh $PWD/helloDynamic/main $PWD/helloDynamic` | Confirms `helloDynamic/dlsym_static.txt` contains `printHello` and `helloDynamic/dlopen_static.txt` contains `libhello.so`. |
 
 ## Known Quirks & Gotchas

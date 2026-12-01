@@ -44,7 +44,7 @@ This creates `enforcement/sysenforce` (symlinked to `build_x86_64/sysenforce`) a
 
 ### Step 1 — Setup
 
-Point `$OUT` to the output directory produced by the analysis phase (containing `syscalls.json` from `./syspart -a 2,...` and `pin.out` from `parse_pinout.sh`):
+Point `$OUT` to the output directory produced by the analysis phase (containing `syscalls.json` from `./syspart partition <binary> --func <fn> --addr <0xaddr>` and `pin.out` from `parse_pinout.sh`):
 
 ```bash
 export OUT=<SysPart_outputs_directory>

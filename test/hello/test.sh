@@ -1,6 +1,6 @@
 #!/bin/bash
 
-LD_LIBRARY_PATH=hello ../analysis/app/syspart -p hello/main -s main -i -a 1 > hello/hello.out
+LD_LIBRARY_PATH=hello ../analysis/app/syspart callgraph hello/main --format text > hello/hello.out
 
 grep -q '^DIRECT.*executable.*printHello.*module-libhello.so' hello/hello.out
 direct_printHello_link=$?

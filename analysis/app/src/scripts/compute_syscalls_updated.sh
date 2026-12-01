@@ -1,21 +1,20 @@
 #!/bin/bash
+set -euo pipefail
 
 show_help() {
     cat << EOF
-Usage: $0 arg1 arg2 arg3 [--log]
+Usage: $0 <binary> <out_dir> <start_funcs_file>
 
 Arguments:
-  arg1    ELF binary to be analysed
-  arg2    Folder to store outputs
-  arg3    Path to a file containing one or more start functions (one per line)
+  binary            ELF binary to be analyzed
+  out_dir           Directory to store outputs
+  start_funcs_file  Path to a file containing one or more start functions (one per line)
 
 Options:
-  --log   This will log the paths to the system calls from the start functions in logfile.txt in the output folder
-  -h, --help
-          Show this help message and exit
+  -h, --help        Show this help message and exit
 
 Outputs:
-  syscalls.txt			List of system calls reachable from the start functions
+  syscalls.txt      List of system calls reachable from the start functions
 EOF
 }
 
@@ -25,17 +24,8 @@ if [[ $# -lt 3 || "$1" == "-h" || "$1" == "--help" ]]; then
 fi
 
 APP=$1
-OUT=$(realpath $2)
-STARTFILE=$(realpath $3)
-shift 3
+OUT=$(realpath -m "$2")
+STARTFILE=$(realpath "$3")
 
-log_flag=false
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --log) log_flag=true ;;
-    esac
-    shift
-done
-
-temp_start_func=$(head -1 $STARTFILE)
-./syspart -p $APP -s $STARTFILE -i -a 27 > $OUT/syscalls.txt
+mkdir -p "$OUT"
+./syspart syscalls "$APP" --entry-file "$STARTFILE" -o "$OUT/syscalls.txt"
