@@ -67,7 +67,28 @@ void IPCallGraphNode::insertSharedIndirectTargetList(address_t iaddr, const Chil
         indirect_children[iaddr] = sharedList;
     } else if (it->second != sharedList) {
         std::vector<IPCallGraphNode*> merged(*it->second);
-        merged.insert(merged.end(), sharedList->begin(), sharedList->end());
+        std::unordered_set<IPCallGraphNode*> seen(merged.begin(), merged.end());
+        for (auto* n : *sharedList) {
+            if (seen.insert(n).second) {
+                merged.push_back(n);
+            }
+        }
+        indirect_children[iaddr] = listManager.getOrCreate(merged);
+    }
+}
+
+void IPCallGraphNode::replaceSharedIndirectTargetList(address_t iaddr, const ChildListPtr& oldShared, const ChildListPtr& newShared) {
+    auto it = indirect_children.find(iaddr);
+    if (it == indirect_children.end() || it->second == oldShared) {
+        indirect_children[iaddr] = newShared;
+    } else if (it->second != newShared) {
+        std::vector<IPCallGraphNode*> merged(*it->second);
+        std::unordered_set<IPCallGraphNode*> seen(merged.begin(), merged.end());
+        for (auto* n : *newShared) {
+            if (seen.insert(n).second) {
+                merged.push_back(n);
+            }
+        }
         indirect_children[iaddr] = listManager.getOrCreate(merged);
     }
 }
@@ -205,10 +226,11 @@ void IPCallGraph::expandGlobalATList(const std::vector<Function*>& extraATFuncs)
     }
     if (!addedAny) return;
 
+    auto oldAllATListPtr = allATListPtr;
     std::vector<IPCallGraphNode*> allATVec(allAT.begin(), allAT.end());
     allATListPtr = listManager.getOrCreate(allATVec);
     for (const auto& site : unresolvedIndirectCallSites) {
-        site.second->insertSharedIndirectTargetList(site.first, allATListPtr);
+        site.second->replaceSharedIndirectTargetList(site.first, oldAllATListPtr, allATListPtr);
     }
 }
 

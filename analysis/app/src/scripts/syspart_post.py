@@ -13,9 +13,6 @@ import json
 import sys
 
 
-AT_HUB = -1
-
-
 class CallGraph:
     def __init__(self, data):
         if data.get("schema_version") != 1:
@@ -83,11 +80,12 @@ class CallGraph:
                 if f["name"] == name_part and f["addr"].lower() == addr_norm:
                     return f["id"]
 
-        if ":" in spec and "::" not in spec:
+        if ":" in spec:
             mod_part, name_part = spec.split(":", 1)
-            for f in self.funcs:
-                if (f["module"] == mod_part or f["module"] == f"module-{mod_part}") and f["name"] == name_part:
-                    return f["id"]
+            if mod_part and name_part and not name_part.startswith(":"):
+                for f in self.funcs:
+                    if (f["module"] == mod_part or f["module"] == f"module-{mod_part}") and f["name"] == name_part:
+                        return f["id"]
 
         # Prefer module-(executable) on plain name match
         for f in self.funcs:
@@ -117,12 +115,13 @@ class CallGraph:
         raise ValueError("Module '{}' not found. Available: {}".format(query, ", ".join(mods)))
 
     def bfs_reachable(self, start_ids, direct_only=False):
-        """Return (visited_set, parent_map) using virtual AT_HUB for O(|V|+|E_compact|) BFS.
+        """Return (visited_set, parent_map, visit_order) using a virtual AT hub for O(|V|+|E_compact|) BFS.
 
         parent_map[node] = (prev_node, edge_type) or (None, None) for start nodes.
         """
         visited = set()
         parent = {}
+        order = []
         queue = deque()
         for s in start_ids:
             if s not in visited:
@@ -133,6 +132,7 @@ class CallGraph:
         hub_expanded = False
         while queue:
             u = queue.popleft()
+            order.append(u)
             for _, v in self.direct_adj[u]:
                 if v not in visited:
                     visited.add(v)
@@ -156,7 +156,7 @@ class CallGraph:
                         parent[at_id] = (u, "INDIRECT")
                         queue.append(at_id)
 
-        return visited, parent
+        return visited, parent, order
 
     def reconstruct_path(self, parent, target_id):
         path = []
@@ -167,10 +167,6 @@ class CallGraph:
             cur = prev
         path.reverse()
         return path
-
-    def format_func(self, fid):
-        f = self.funcs[fid]
-        return f"{f['name']}@{f['addr']} ({f['module']})"
 
 
 def load_graph(path):
@@ -196,9 +192,12 @@ def load_graph(path):
 
 def resolve_start_ids(cg, from_list, from_file, use_all):
     if use_all:
+        if from_list or from_file:
+            print("Error: --all cannot be combined with --from/--entry or --from-file/--entry-file", file=sys.stderr)
+            sys.exit(2)
         return [f["id"] for f in cg.funcs]
 
-    specs = list(from_list or [])
+    specs = [(s, False) for s in (from_list or [])]
     if from_file:
         try:
             with open(from_file, "r", encoding="utf-8") as fp:
@@ -206,7 +205,7 @@ def resolve_start_ids(cg, from_list, from_file, use_all):
                     line = raw.strip()
                     if not line or line.startswith("#"):
                         continue
-                    specs.append(line)
+                    specs.append((line, True))
         except OSError as exc:
             print(f"Error: cannot read '{from_file}': {exc}", file=sys.stderr)
             sys.exit(1)
@@ -215,10 +214,10 @@ def resolve_start_ids(cg, from_list, from_file, use_all):
         return list(cg.roots)
 
     ids = []
-    for spec in specs:
+    for spec, is_from_file in specs:
         fid = cg.resolve_func(spec)
         if fid is None:
-            if from_file and not from_list:
+            if is_from_file:
                 print(f"Warning: function '{spec}' not found in callgraph (skipping)", file=sys.stderr)
                 continue
             print(f"Error: function '{spec}' not found in callgraph", file=sys.stderr)
@@ -238,38 +237,14 @@ def cmd_syscalls(args):
         sys.exit(1)
 
     start_ids = resolve_start_ids(cg, args.from_fn, args.from_file, args.all)
-    visited, parent = cg.bfs_reachable(start_ids, direct_only=args.direct_only)
+    _, parent, visit_order = cg.bfs_reachable(start_ids, direct_only=args.direct_only)
 
     # First-seen witness function per syscall (shortest path due to BFS visit order)
     syscall_witness = {}
-    queue = deque(start_ids)
-    seen_order = set(start_ids)
-    hub_expanded = False
-
-    def record_node_syscalls(fid):
+    for fid in visit_order:
         for sc in cg.funcs[fid].get("direct_syscalls", []):
             if sc not in syscall_witness:
                 syscall_witness[sc] = fid
-
-    while queue:
-        u = queue.popleft()
-        record_node_syscalls(u)
-        for _, v in cg.direct_adj[u]:
-            if v not in seen_order:
-                seen_order.add(v)
-                queue.append(v)
-        if args.direct_only:
-            continue
-        for _, v in cg.resolved_adj[u]:
-            if v not in seen_order:
-                seen_order.add(v)
-                queue.append(v)
-        if cg.unresolved_sites[u] and not hub_expanded:
-            hub_expanded = True
-            for at_id in cg.global_at:
-                if at_id not in seen_order:
-                    seen_order.add(at_id)
-                    queue.append(at_id)
 
     syscalls_sorted = sorted(syscall_witness.keys())
 
@@ -318,8 +293,8 @@ def cmd_diff(args):
         print(f"Error: exclude function '{args.exclude}' not found in callgraph", file=sys.stderr)
         sys.exit(1)
 
-    base_vis, _ = cg.bfs_reachable(base_ids, direct_only=args.direct_only)
-    excl_vis, _ = cg.bfs_reachable([excl_id], direct_only=args.direct_only)
+    base_vis, _, _ = cg.bfs_reachable(base_ids, direct_only=args.direct_only)
+    excl_vis, _, _ = cg.bfs_reachable([excl_id], direct_only=args.direct_only)
 
     base_sys = {sc for fid in base_vis for sc in cg.funcs[fid].get("direct_syscalls", [])}
     excl_sys = {sc for fid in excl_vis for sc in cg.funcs[fid].get("direct_syscalls", [])}
@@ -390,29 +365,37 @@ def cmd_aict(args):
 def cmd_edges(args):
     cg = load_graph(args.callgraph)
     want = args.type
+    mod_filter = None
+    if args.module:
+        try:
+            mod_filter = cg.resolve_module(args.module)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
-    def matches(etype):
-        if want == "all":
-            return True
-        if want == "direct":
-            return etype == "DIRECT"
-        if want == "indirect":
-            return etype in ("INDIRECT", "INDIRECT_RESOLVED")
-        if want == "resolved":
-            return etype == "INDIRECT_RESOLVED"
-        if want == "unresolved":
-            return etype == "INDIRECT"
-        return False
+    def matches(e):
+        etype = e["type"]
+        if want == "direct" and etype != "DIRECT":
+            return False
+        if want == "indirect" and etype not in ("INDIRECT", "INDIRECT_RESOLVED"):
+            return False
+        if want == "resolved" and etype != "INDIRECT_RESOLVED":
+            return False
+        if want == "unresolved" and etype != "INDIRECT":
+            return False
+        if mod_filter is not None and cg.funcs[e["caller"]]["module"] != mod_filter:
+            return False
+        return True
 
     if args.format == "json":
-        out_edges = [e for e in cg.raw_edges if matches(e["type"])]
+        out_edges = [e for e in cg.raw_edges if matches(e)]
         print(json.dumps(out_edges, indent=2))
         return
 
     for e in cg.raw_edges:
-        etype = e["type"]
-        if not matches(etype):
+        if not matches(e):
             continue
+        etype = e["type"]
         caller = cg.funcs[e["caller"]]
         cs = e["callsite"][2:]
         c_addr = caller["addr"][2:]
@@ -447,20 +430,13 @@ def cmd_trace(args):
         visited = set()
         events = []
 
-        def dfs(u, depth):
-            if u in visited:
-                return
-            visited.add(u)
-            fn = cg.funcs[u]
-            if cg.has_indirect[u]:
-                events.append({"kind": "indirect_caller", "depth": depth, "func": fn["name"], "module": fn["module"]})
-            if u in cg.global_at_set:
-                events.append({"kind": "address_taken", "depth": depth, "func": fn["name"], "module": fn["module"]})
-            parents = cg.direct_parents[u]
-            if not parents:
-                events.append({"kind": "no_direct_parent", "depth": depth, "func": fn["name"], "module": fn["module"]})
-                return
-            for p_id, cs in parents:
+        # Iterative pre-order DFS to avoid Python RecursionError on deep call chains.
+        # Stack items: ("enter", u, depth) or ("edge", fn_dict, p_id, cs, depth)
+        stack = [("enter", fid, 0)]
+        while stack:
+            item = stack.pop()
+            if item[0] == "edge":
+                _, fn, p_id, cs, depth = item
                 pf = cg.funcs[p_id]
                 events.append({
                     "kind": "direct_edge",
@@ -471,9 +447,26 @@ def cmd_trace(args):
                     "caller_module": pf["module"],
                     "callsite": cs,
                 })
-                dfs(p_id, depth + 1)
+                if p_id not in visited:
+                    stack.append(("enter", p_id, depth + 1))
+                continue
 
-        dfs(fid, 0)
+            _, u, depth = item
+            if u in visited:
+                continue
+            visited.add(u)
+            fn = cg.funcs[u]
+            if cg.has_indirect[u]:
+                events.append({"kind": "indirect_caller", "depth": depth, "func": fn["name"], "module": fn["module"]})
+            if u in cg.global_at_set:
+                events.append({"kind": "address_taken", "depth": depth, "func": fn["name"], "module": fn["module"]})
+            parents = cg.direct_parents[u]
+            if not parents:
+                events.append({"kind": "no_direct_parent", "depth": depth, "func": fn["name"], "module": fn["module"]})
+                continue
+            for p_id, cs in reversed(parents):
+                stack.append(("edge", fn, p_id, cs, depth))
+
         results.append({"query": spec, "function": cg.funcs[fid]["name"], "events": events})
 
     if args.format == "json":
@@ -504,7 +497,7 @@ def cmd_at_syscalls(args):
     records = []
     for at_id in cg.global_at:
         at_name = cg.funcs[at_id]["name"]
-        vis, _ = cg.bfs_reachable([at_id], direct_only=True)
+        vis, _, _ = cg.bfs_reachable([at_id], direct_only=True)
         for fid in sorted(vis):
             invoker = cg.funcs[fid]["name"]
             for sc in cg.funcs[fid].get("direct_syscalls", []):
@@ -528,7 +521,7 @@ def cmd_path(args):
         print(f"Error: target function '{args.to_fn}' not found in callgraph", file=sys.stderr)
         sys.exit(1)
 
-    vis, parent = cg.bfs_reachable([src], direct_only=args.direct_only)
+    vis, parent, _ = cg.bfs_reachable([src], direct_only=args.direct_only)
     reachable = dst in vis
     path_objs = []
     if reachable:
@@ -589,7 +582,7 @@ def cmd_partition_size(args):
         print(f"Error: function '{args.func}' not found in callgraph", file=sys.stderr)
         sys.exit(1)
 
-    vis, _ = cg.bfs_reachable([fid], direct_only=args.direct_only)
+    vis, _, _ = cg.bfs_reachable([fid], direct_only=args.direct_only)
     total_instrs = sum(cg.funcs[u].get("instr_count", 0) for u in vis)
 
     if args.format == "json":
@@ -632,51 +625,56 @@ def build_parser():
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    def add_common_out(p):
+        p.add_argument("-f", "--format", choices=["text", "json"], default="text")
+        p.add_argument("-o", "--output", help="Write output to file (default: stdout)")
+
     # syscalls
     p_sys = sub.add_parser("syscalls", help="Compute reachable syscalls (with optional shortest-path log)")
     p_sys.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
-    p_sys.add_argument("--from", dest="from_fn", action="append", help="Start function (repeatable)")
-    p_sys.add_argument("--from-file", help="File containing start functions (one per line)")
-    p_sys.add_argument("--all", action="store_true", help="Compute union across all functions in callgraph")
+    p_sys.add_argument("--from", "--entry", dest="from_fn", action="append", help="Start function (repeatable)")
+    p_sys.add_argument("--from-file", "--entry-file", dest="from_file", help="File containing start functions (one per line)")
+    p_sys.add_argument("--all", "--all-entries", dest="all", action="store_true", help="Compute union across all functions in callgraph")
     p_sys.add_argument("--direct-only", action="store_true", help="Traverse only DIRECT edges")
     p_sys.add_argument("--log", help="Write one shortest call path per reachable syscall to file")
-    p_sys.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_sys)
     p_sys.set_defaults(handler=cmd_syscalls)
 
     # diff (-a 3)
     p_diff = sub.add_parser("diff", help="Syscall difference: syscalls(from) - syscalls(exclude)")
     p_diff.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
-    p_diff.add_argument("--from", dest="from_fn", action="append", help="Base function(s) (default: roots)")
+    p_diff.add_argument("--from", "--entry", dest="from_fn", action="append", help="Base function(s) (default: roots)")
     p_diff.add_argument("--exclude", required=True, help="Function whose syscalls to subtract")
     p_diff.add_argument("--direct-only", action="store_true", help="Traverse only DIRECT edges")
-    p_diff.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_diff)
     p_diff.set_defaults(handler=cmd_diff)
 
     # aict (-a 5)
     p_aict = sub.add_parser("aict", help="Compute Average Indirect Call Target (AICT) statistics")
     p_aict.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
-    p_aict.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_aict)
     p_aict.set_defaults(handler=cmd_aict)
 
     # edges (-a 9)
     p_edges = sub.add_parser("edges", help="Filter and export callgraph edges")
     p_edges.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
     p_edges.add_argument("--type", choices=["all", "direct", "indirect", "resolved", "unresolved"], default="all")
+    p_edges.add_argument("--module", help="Filter edges by caller module name or unique substring")
     p_edges.add_argument("--no-expand-at", action="store_true", help="Do not expand global_at hub in text output")
-    p_edges.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_edges)
     p_edges.set_defaults(handler=cmd_edges)
 
     # trace (-a 10)
     p_trace = sub.add_parser("trace", help="Trace direct-parent call paths upward toward root")
     p_trace.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
     p_trace.add_argument("funcs", nargs="+", help="Function(s) to trace")
-    p_trace.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_trace)
     p_trace.set_defaults(handler=cmd_trace)
 
     # at-syscalls (-a 14)
     p_at = sub.add_parser("at-syscalls", help="List syscalls reachable from AT functions via direct edges")
     p_at.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
-    p_at.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_at)
     p_at.set_defaults(handler=cmd_at_syscalls)
 
     # path (-a 15)
@@ -685,14 +683,14 @@ def build_parser():
     p_path.add_argument("--from", dest="from_fn", required=True, help="Start function")
     p_path.add_argument("--to", dest="to_fn", required=True, help="Target function")
     p_path.add_argument("--direct-only", action="store_true", help="Traverse only DIRECT edges")
-    p_path.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_path)
     p_path.set_defaults(handler=cmd_path)
 
     # module-syscalls (-a 16)
     p_ms = sub.add_parser("module-syscalls", help="List direct syscalls of a module")
     p_ms.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
     p_ms.add_argument("--module", required=True, help="Module name or unique substring")
-    p_ms.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_ms)
     p_ms.set_defaults(handler=cmd_module_syscalls)
 
     # partition-size (-a 18)
@@ -700,7 +698,7 @@ def build_parser():
     p_ps.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
     p_ps.add_argument("--func", required=True, help="Function to measure")
     p_ps.add_argument("--direct-only", action="store_true", help="Traverse only DIRECT edges")
-    p_ps.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_ps)
     p_ps.set_defaults(handler=cmd_partition_size)
 
     # functions
@@ -708,7 +706,7 @@ def build_parser():
     p_fn.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
     p_fn.add_argument("--module", help="Filter by module name or unique substring")
     p_fn.add_argument("--at-only", action="store_true", help="Only list address-taken functions")
-    p_fn.add_argument("-f", "--format", choices=["text", "json"], default="text")
+    add_common_out(p_fn)
     p_fn.set_defaults(handler=cmd_functions)
 
     return parser
@@ -717,7 +715,20 @@ def build_parser():
 def main():
     parser = build_parser()
     args = parser.parse_args()
-    args.handler(args)
+    if args.output:
+        try:
+            with open(args.output, "w", encoding="utf-8") as fp:
+                old_stdout = sys.stdout
+                sys.stdout = fp
+                try:
+                    args.handler(args)
+                finally:
+                    sys.stdout = old_stdout
+        except OSError as exc:
+            print(f"Error: cannot write '{args.output}': {exc}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        args.handler(args)
 
 
 if __name__ == "__main__":

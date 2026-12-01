@@ -70,14 +70,15 @@ Instead of materializing `|unresolved_icalls| x |global_at|` duplicate edges, `w
   "indirect_mode": "refine",
   "nss": true,
   "roots": [0],
-  "global_at": [12, 45],
   "functions": [
-    {"id": 0, "name": "main", "module": "module-(executable)", "addr": "0x401100", "num_insns": 42, "direct_syscalls": [1]}
+    {"id": 0, "name": "main", "module": "module-(executable)", "addr": "0x401100", "instr_count": 42, "is_at": false, "direct_syscalls": ["write"]}
   ],
-  "direct_edges": [[0, "0x401120", 1]],
-  "resolved_indirect_edges": [[0, "0x401130", [2, 3]]],
-  "unresolved_indirect_sites": [[0, "0x401140"]],
-  "syscalls": {"1": "write"}
+  "global_at": [12, 45],
+  "edges": [
+    {"caller": 0, "callsite": "0x401120", "type": "DIRECT", "callee": 1},
+    {"caller": 0, "callsite": "0x401130", "type": "INDIRECT_RESOLVED", "callee": 2},
+    {"caller": 0, "callsite": "0x401140", "type": "INDIRECT", "target": "global_at"}
+  ]
 }
 ```
 
@@ -98,7 +99,7 @@ Offline graph post-processing queries (`syscalls`, `diff`, `aict`, `edges`, `tra
 | `7,<fn>` / `7,*` | `./syspart syscalls <bin> --func <fn>` / `./syspart syscalls <bin> --per-function` |
 | `8` | Removed (use `--dlsym-file <file>`) |
 | `9` | `syspart_post.py edges cg.json --type indirect` |
-| `10,<fn>` | `syspart_post.py trace cg.json --func <fn>` |
+| `10,<fn>` | `syspart_post.py trace cg.json <fn>` |
 | `11,<addr>,<f1>,<f2>` | `./syspart partition <bin> --func <f1> --addr <addr> --reachable-to <f2>` |
 | `12,<file>` | `./syspart syscalls <bin> --dlsym-file <file>` *(also valid on `callgraph`, `args`, `partition`)* |
 | `13` | Deferred (noreturn analysis still runs automatically in `partition`) |
@@ -107,7 +108,7 @@ Offline graph post-processing queries (`syscalls`, `diff`, `aict`, `edges`, `tra
 | `16,<mod>` | `./syspart syscalls <bin> --scope direct --module <mod>` or `syspart_post.py module-syscalls cg.json --module <mod>` |
 | `17,<mod>` | `./syspart callgraph <bin> --module <mod>` |
 | `18,<fn>` | `syspart_post.py partition-size cg.json --func <fn>` |
-| `19` | `syspart_post.py trace cg.json --func pthread_create` + `./syspart args <bin> --func pthread_create --arg 3` *(combined report deferred)* |
+| `19` | `syspart_post.py trace cg.json pthread_create` + `./syspart args <bin> --func pthread_create --arg 3` *(combined report deferred)* |
 | `20` | Removed (duplicate of `25`; use `syspart_post.py functions cg.json`) |
 | `21` / `22` | `./syspart args <bin> --dlopen` / `./syspart args <bin> --dlsym` |
 | `23` (with `-s /file`) | `./syspart callgraph <bin> --entry-file <file> [--format text]` |

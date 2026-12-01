@@ -66,9 +66,12 @@ class SeccompFilterContext:
                     if isinstance(json_in, list):
                         syscalls = json_in
                     elif isinstance(json_in, dict):
-                        if "syscalls" not in json_in:
-                            raise ValueError("Malformed input, key 'syscalls' not present in JSON")
-                        syscalls = json_in["syscalls"]
+                        if "syscalls" in json_in:
+                            syscalls = json_in["syscalls"]
+                        elif "allowed_syscall_numbers" in json_in:
+                            syscalls = json_in["allowed_syscall_numbers"]
+                        else:
+                            raise ValueError("Malformed input, expected key 'syscalls' or 'allowed_syscall_numbers' in JSON")
                     else:
                         raise ValueError("Unable to parse input!")
 

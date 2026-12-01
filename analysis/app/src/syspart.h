@@ -40,7 +40,6 @@ class Syspart
 		std::map<int, string> system_calls;
 		Program *program=NULL;
 		ConductorSetup *setup;
-		vector<IPCallGraphNode*> stack_of_nodes_visited_nodes;
 	public :
 		//Initialization and general functionalities
 		void setStartFunc(Function *func);
@@ -48,7 +47,7 @@ class Syspart
 		void setConductorSetup(ConductorSetup *setup);
 	    Function* findFunctionByName(string fname);
 	    Function* findFunctionByAddress(address_t addr);
-	    Function* resolveFunctionSpec(const std::string& spec);
+	    Function* resolveFunctionSpec(const std::string& spec, Module* constrainMod = nullptr);
 	    Function* resolveDlPresetFunction(const std::string& baseName);
 	    Module* resolveModule(const std::string& name);
 	    bool buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector<Function*>& resolvedRoots);
@@ -57,10 +56,10 @@ class Syspart
 	    bool saveCallGraphIfRequested(const syspart_cli::AnalysisConfig& cfg,
 	                                  const std::vector<Function*>& resolvedRoots,
 	                                  bool directSyscallsComputed);
-	    int runCallgraph(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
-	    int runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
-	    int runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
-	    int runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& cfg);
+	    int runCallgraph(const syspart_cli::AnalysisConfig& cfg);
+	    int runSyscalls(const syspart_cli::AnalysisConfig& cfg);
+	    int runArgs(const syspart_cli::AnalysisConfig& cfg);
+	    int runPartition(const syspart_cli::AnalysisConfig& cfg);
 		void printAllFunctions();
 		//System call related methods
 		
@@ -74,7 +73,9 @@ class Syspart
 		set<int> findSyscallsAccessible(address_t addr, Function* f);
 		set<int> getSyscalls(SysNode* sysnode);
 		set<int> getSyscallsofFini();
-		bool findFunctionsReachable(address_t addr, Function* func, string end);
+		bool findFunctionsReachable(address_t addr, Function* func, Function* targetFunc,
+		                            std::unordered_set<IPCallGraphNode*>& visitedNodes,
+		                            bool& allATExpanded);
 
 		//Thread related functions
 		Function* find_thread_function(Function *f, address_t addr, address_t &thread_start_func);

@@ -120,6 +120,143 @@ void SyspartUtility::getArgumentsPassedToFunction(Function* func, int reg, std::
 
 }
 
+void SyspartUtility::resolveFunctionArguments(Function* func, int reg)
+{
+    if (func == nullptr) {
+        return;
+    }
+
+    auto curNode = ip_callgraph->getNode(func);
+    if (!curNode) {
+        std::cerr << "Warning: function '" << func->getName()
+                  << "' is not reachable in the constructed FCG\n";
+        return;
+    }
+
+    const auto& globalATList = ip_callgraph->getGlobalATList();
+    if (globalATList.count(func) != 0) {
+        std::cerr << "Warning: function '" << func->getName()
+                  << "' is address-taken; indirect callers cannot be statically resolved\n";
+    }
+
+    auto parentTypes = curNode->getParentWithType();
+    std::ostream& textOut = (argTextOut != nullptr) ? *argTextOut : std::cout;
+
+    bool prevSuppress = suppressArgEmission;
+    suppressArgEmission = true;
+
+    for (auto& pt : parentTypes) {
+        address_t callingAddr;
+        IPCallGraphNode* parent;
+        bool type;
+        std::tie(callingAddr, parent) = pt.first;
+        type = pt.second;
+
+        if (!type && !parent->isIcallResolved(callingAddr)) {
+            continue;
+        }
+
+        auto callingFn = parent->getFunction();
+        auto working = df.getWorkingSet(callingFn);
+
+        for (auto block : CIter::children(callingFn)) {
+            for (auto instr : CIter::children(block)) {
+                if (instr->getAddress() != callingAddr) {
+                    continue;
+                }
+
+                auto state = working->getState(instr);
+                std::unordered_set<UDResult> callsiteResults;
+
+                bool refFlag = false;
+                for (auto& s : state->getRegRef(reg)) {
+                    refFlag = true;
+                    std::unordered_set<UDResult> inter_result;
+                    findRegDef(callingFn, s, reg, inter_result);
+                    callsiteResults.insert(inter_result.begin(), inter_result.end());
+                }
+
+                if (!refFlag) {
+                    if (reg == 7 || reg == 6 || reg == 2 || reg == 1 || reg == 8 || reg == 9) {
+                        getArgumentsPassedToFunction(callingFn, reg, callsiteResults);
+                    } else {
+                        callsiteResults.insert(UDResult{0, 0, "unknown", func});
+                    }
+                }
+
+                ArgCallsiteResult csRes;
+                csRes.targetFunc = func->getName();
+                csRes.callerFunc = callingFn->getName();
+                csRes.callsiteAddr = callingAddr;
+
+                if (argResultSink == nullptr) {
+                    textOut << "FUNC " << func->getName() << " CALLINGFN " << callingFn->getName()
+                            << " CALLINGADDR " << std::hex << callingAddr << '\n';
+                }
+
+                for (const auto& tr : callsiteResults) {
+                    auto mod = (tr.func && tr.func->getParent())
+                                   ? static_cast<Module*>(tr.func->getParent()->getParent())
+                                   : nullptr;
+                    ArgResolvedValue rv;
+                    rv.type = tr.type;
+                    rv.addr = tr.addr;
+                    rv.desc = tr.desc;
+                    rv.funcName = tr.func ? tr.func->getName() : "";
+                    rv.moduleName = mod ? mod->getName() : "";
+
+                    if (tr.type == 0 || tr.type == 3) {
+                        rv.isUnknown = true;
+                    } else if (tr.desc == "0x0") {
+                        rv.hasSymbol = true;
+                        rv.symbol = "NULL";
+                    } else if (mod && mod->getElfSpace() && mod->getElfSpace()->getElfMap()) {
+                        ElfMap* elf = mod->getElfSpace()->getElfMap();
+                        auto section = elf->findSection(".rodata");
+                        if (section != nullptr) {
+                            auto rodata = elf->getSectionReadPtr<char*>(".rodata");
+                            auto vaddr = section->getVirtualAddress();
+                            auto size = section->getSize();
+                            auto section_end = vaddr + size;
+                            if (rodata != nullptr && tr.addr >= vaddr && tr.addr < section_end) {
+                                auto offset = section->convertVAToOffset(tr.addr);
+                                const char* value = rodata + offset;
+                                size_t maxLen = static_cast<size_t>(section_end - tr.addr);
+                                size_t len = strnlen(value, maxLen);
+                                rv.hasSymbol = true;
+                                rv.symbol.assign(value, len);
+                            }
+                        }
+                    }
+
+                    if (argResultSink != nullptr) {
+                        csRes.values.push_back(std::move(rv));
+                    } else {
+                        textOut << "TYPE " << std::dec << rv.type << "\tADDRESS " << std::hex << rv.addr
+                                << " DESC " << rv.desc << " FUNC " << rv.funcName
+                                << " MODULE " << rv.moduleName;
+                        if (rv.isUnknown) {
+                            textOut << " UNKNOWN\n";
+                        } else if (rv.hasSymbol) {
+                            textOut << " SYM " << rv.symbol << '\n';
+                        } else {
+                            textOut << '\n';
+                        }
+                    }
+                }
+
+                if (argResultSink != nullptr) {
+                    argResultSink->push_back(std::move(csRes));
+                } else {
+                    textOut << " END\n";
+                }
+            }
+        }
+    }
+
+    suppressArgEmission = prevSuppress;
+}
+
 void SyspartUtility::getArgumentsPassedToFunction_helper(Function* func, int reg, std::unordered_set<UDResult>& collectedResults)
 {
     if(recursion_iter > MAX_ITER)
@@ -226,7 +363,7 @@ void SyspartUtility::getArgumentsPassedToFunction_helper(Function* func, int reg
                     isCalled = true;
                     auto state = working->getState(instr);
                     std::ostream& textOut = (argTextOut != nullptr) ? *argTextOut : std::cout;
-                    if(analysisType == 0 && argResultSink == nullptr)
+                    if(analysisType == 0 && !suppressArgEmission && argResultSink == nullptr)
                     {
                         textOut<<"FUNC "<<func->getName()<<" CALLINGFN "<<callingFn->getName()<<" CALLINGADDR "<<std::hex<<callingAddr<<'\n';
                     }
@@ -257,7 +394,7 @@ void SyspartUtility::getArgumentsPassedToFunction_helper(Function* func, int reg
                         }
                     }
 
-                    if (analysisType == 0) {
+                    if (analysisType == 0 && !suppressArgEmission) {
                         ArgCallsiteResult csRes;
                         csRes.targetFunc = func->getName();
                         csRes.callerFunc = callingFn->getName();

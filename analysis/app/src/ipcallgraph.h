@@ -131,6 +131,7 @@ class IPCallGraphNode
 		
 		void insertCallTargetSet(address_t iaddr, bool isDirect, set<IPCallGraphNode*> t);
 		void insertSharedIndirectTargetList(address_t iaddr, const ChildListPtr& sharedList);
+		void replaceSharedIndirectTargetList(address_t iaddr, const ChildListPtr& oldShared, const ChildListPtr& newShared);
 
 		void setAllATParentHub(
 			const std::vector<std::pair<address_t, IPCallGraphNode*>>* sites,

@@ -111,7 +111,7 @@ bool parseArgSpec(const std::string& raw, int& regIdOut, std::string& labelOut) 
     // Explicit raw Egalito register ID: reg:<N>
     if (lower.rfind("reg:", 0) == 0) {
         std::string numStr = lower.substr(4);
-        if (numStr.empty()) return false;
+        if (numStr.empty() || numStr.size() > 2) return false;
         for (unsigned char c : numStr) {
             if (!std::isdigit(c)) return false;
         }
@@ -226,7 +226,7 @@ bool validateSaveCallgraphOptions(const AnalysisConfig& cfg, bool cgFormatExplic
 }
 
 void reportUnknownOption(int argc, char* argv[], const char* progName, const char* subcmd) {
-    if (optopt != 0) {
+    if (optopt > 0 && optopt < 128 && std::isprint(static_cast<unsigned char>(optopt))) {
         std::cerr << "Error: unknown or incomplete option '-" << static_cast<char>(optopt) << "'\n";
     } else if (optind > 1 && optind - 1 < argc) {
         std::cerr << "Error: unknown or incomplete option '" << argv[optind - 1] << "'\n";

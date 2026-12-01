@@ -45,42 +45,37 @@ void Syspart::setConductorSetup(ConductorSetup *setup)
 /* Given an address, find the function that is stored in that address */
 Function* Syspart::findFunctionByAddress(address_t addr)
 {
-        Function *f=NULL;
         for(auto module : CIter::children(program))
         {
             for(auto func : CIter::functions(module))
             {
                     if(func->getAddress() == addr)
                     {
-                        f = func;
-                        break;
+                        return func;
                     }
             }
         }
-        return f;
+        return NULL;
 }
 
 /* Given a string, find the function whose name equals that string */
 
 Function* Syspart::findFunctionByName(string fname)
 {
-    Function* f = NULL;
     for(auto module : CIter::children(program))
     {
         for(auto func : CIter::functions(module))
         {
                 if(func->getName() == fname || func->hasName(fname))
                 {
-                    f = func;
-                    break;
+                    return func;
             }
         }
     }
-    return f;
-
+    return NULL;
 }
 
-Function* Syspart::resolveFunctionSpec(const std::string& spec)
+Function* Syspart::resolveFunctionSpec(const std::string& spec, Module* constrainMod)
 {
     if(spec.size() >= 2 && spec[0] == '0' && (spec[1] == 'x' || spec[1] == 'X'))
     {
@@ -97,7 +92,81 @@ Function* Syspart::resolveFunctionSpec(const std::string& spec)
             std::cerr << "Error: invalid hex address '" << spec << "'\n";
             return nullptr;
         }
-        return findFunctionByAddress(static_cast<address_t>(val));
+        address_t targetAddr = static_cast<address_t>(val);
+        if(constrainMod != nullptr)
+        {
+            for(auto func : CIter::functions(constrainMod))
+            {
+                if(func->getAddress() == targetAddr)
+                    return func;
+            }
+            return nullptr;
+        }
+        return findFunctionByAddress(targetAddr);
+    }
+
+    // Support "<name>@0x<hex>" or "<name>@<hex>" disambiguation
+    size_t atPos = spec.rfind('@');
+    if(atPos != std::string::npos && atPos > 0 && atPos + 1 < spec.size())
+    {
+        std::string addrPart = spec.substr(atPos + 1);
+        if(addrPart.size() >= 2 && addrPart[0] == '0' && (addrPart[1] == 'x' || addrPart[1] == 'X'))
+        {
+            char* endPtr = nullptr;
+            errno = 0;
+            unsigned long long val = std::strtoull(addrPart.c_str(), &endPtr, 16);
+            if(errno == 0 && endPtr != nullptr && *endPtr == '\0')
+            {
+                std::string namePart = spec.substr(0, atPos);
+                address_t targetAddr = static_cast<address_t>(val);
+                for(auto module : CIter::children(program))
+                {
+                    if(constrainMod != nullptr && module != constrainMod)
+                        continue;
+                    for(auto func : CIter::functions(module))
+                    {
+                        if(func->getAddress() == targetAddr &&
+                           (func->getName() == namePart || func->hasName(namePart)))
+                        {
+                            return func;
+                        }
+                    }
+                }
+                return nullptr;
+            }
+        }
+    }
+
+    // Support "<module>:<name>" disambiguation (preserving C++ "::" inside <name>)
+    size_t colonPos = spec.find(':');
+    if(constrainMod == nullptr && colonPos != std::string::npos && colonPos > 0 &&
+       colonPos + 1 < spec.size() && spec[colonPos + 1] != ':')
+    {
+        std::string modPart = spec.substr(0, colonPos);
+        std::string namePart = spec.substr(colonPos + 1);
+        for(auto module : CIter::children(program))
+        {
+            const std::string modName = module->getName();
+            if(modName == modPart || modName == ("module-" + modPart))
+            {
+                for(auto func : CIter::functions(module))
+                {
+                    if(func->getName() == namePart || func->hasName(namePart))
+                        return func;
+                }
+                return nullptr;
+            }
+        }
+    }
+
+    if(constrainMod != nullptr)
+    {
+        for(auto func : CIter::functions(constrainMod))
+        {
+            if(func->getName() == spec || func->hasName(spec))
+                return func;
+        }
+        return nullptr;
     }
 
     // Prefer executable module on name match so application symbols are not shadowed.
@@ -528,9 +597,11 @@ set<int> Syspart::getSyscallsofFini()
     return fini_syscalls;
 }
 
-bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
+bool Syspart::findFunctionsReachable(address_t addr, Function* func, Function* targetFunc,
+                                     std::unordered_set<IPCallGraphNode*>& visitedNodes,
+                                     bool& allATExpanded)
 {
-    Block* start_bl=NULL;
+    Block* start_bl = NULL;
 
     for(auto block : CIter::children(func))
     {
@@ -539,37 +610,43 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
             if(instr->getAddress() == addr)
             {
                 start_bl = block;
+                break;
             }
         }
-    } 
+        if(start_bl != NULL) break;
+    }
 
     if(start_bl == NULL)
     {
         return false;
     }
-    stack<IPCallGraphNode*> stack_of_nodes;
     auto start_node = ip_callgraph.getNode(func);
     if(start_node == NULL)
     {
         return false;
     }
+
     const auto& direct_ch = start_node->getDirectChildrenRef();
     const auto& indirect_ch = start_node->getIndirectChildrenRef();
+    const auto& allATListPtr = ip_callgraph.getAllATListPtr();
+
+    stack<IPCallGraphNode*> stack_of_nodes;
     ControlFlowGraph cfg(func);
     stack<Block*> block_stack;
+    std::unordered_set<Block*> visitedBlocks;
     auto node = cfg.get(cfg.getIDFor(start_bl));
     for(auto& link : node->forwardLinks())
     {
         auto cflink = dynamic_cast<ControlFlowLink*>(&*link);
         auto dest_id = cflink->getTargetID();
         auto dest_bl = (cfg.get(dest_id))->getBlock();
-        block_stack.push(dest_bl);
+        if(visitedBlocks.insert(dest_bl).second)
+            block_stack.push(dest_bl);
     }
-    vector<Block*> visited;
+
     while(!block_stack.empty())
     {
         Block* bl = block_stack.top();
-        visited.push_back(bl);
         block_stack.pop();
         for(auto instr : CIter::children(bl))
         {
@@ -578,24 +655,28 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
             {
                 for(auto ip : *(d_iter->second))
                 {
-                    stack_of_nodes.push(ip);
-                    if(ip->getFunction()->getName() == end)
-                    {
+                    if(ip->getFunction() == targetFunc)
                         return true;
-                    }
+                    if(visitedNodes.count(ip) == 0)
+                        stack_of_nodes.push(ip);
                 }
             }
 
             auto ind_iter = indirect_ch.find(instr->getAddress());
             if(ind_iter != indirect_ch.end())
             {
+                if(allATListPtr && ind_iter->second == allATListPtr)
+                {
+                    if(allATExpanded)
+                        continue;
+                    allATExpanded = true;
+                }
                 for(auto ip : *(ind_iter->second))
                 {
-                    stack_of_nodes.push(ip);
-                    if(ip->getFunction()->getName() == end)
-                    {
+                    if(ip->getFunction() == targetFunc)
                         return true;
-                    }
+                    if(visitedNodes.count(ip) == 0)
+                        stack_of_nodes.push(ip);
                 }
             }
         }
@@ -606,28 +687,43 @@ bool Syspart::findFunctionsReachable(address_t addr, Function* func, string end)
             auto cflink = dynamic_cast<ControlFlowLink*>(&*link);
             auto dest_id = cflink->getTargetID();
             auto dest_bl = (cfg.get(dest_id))->getBlock();
-            auto visited_iter = find(visited.begin(), visited.end(), dest_bl);
-            if(visited_iter == visited.end())
+            if(visitedBlocks.insert(dest_bl).second)
                 block_stack.push(dest_bl);
         }
     }
-    stack_of_nodes_visited_nodes.push_back(start_node);
+
     while(!stack_of_nodes.empty())
     {
         auto cur_node = stack_of_nodes.top();
         stack_of_nodes.pop();
-        auto is_visited = find(stack_of_nodes_visited_nodes.begin(), stack_of_nodes_visited_nodes.end(), cur_node);
-        if(is_visited != stack_of_nodes_visited_nodes.end())
+        if(!visitedNodes.insert(cur_node).second)
             continue;
-        stack_of_nodes_visited_nodes.push_back(cur_node);
-        auto children = cur_node->getAllCallTargets();
-        for(auto ch : children)
+
+        for(const auto& dc : cur_node->getDirectChildrenRef())
         {
-            if(ch->getFunction()->getName() == end)
+            for(auto ch : *(dc.second))
             {
-                return true;
+                if(ch->getFunction() == targetFunc)
+                    return true;
+                if(visitedNodes.count(ch) == 0)
+                    stack_of_nodes.push(ch);
             }
-            stack_of_nodes.push(ch);
+        }
+        for(const auto& ic : cur_node->getIndirectChildrenRef())
+        {
+            if(allATListPtr && ic.second == allATListPtr)
+            {
+                if(allATExpanded)
+                    continue;
+                allATExpanded = true;
+            }
+            for(auto ch : *(ic.second))
+            {
+                if(ch->getFunction() == targetFunc)
+                    return true;
+                if(visitedNodes.count(ch) == 0)
+                    stack_of_nodes.push(ch);
+            }
         }
     }
     return false;
@@ -1070,8 +1166,15 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
             return false;
         }
 
-        std::map<std::string, Module*> loadedLibs;
-        bool loadedAnyExtra = false;
+        struct PendingDlsym {
+            Function* callerFunc;
+            Instruction* callInstr;
+            std::string sym;
+            std::string libPath;
+        };
+        std::vector<PendingDlsym> pending;
+        std::vector<std::string> uniqueLibs;
+        std::set<std::string> seenLibs;
         std::string rawLine;
         while(std::getline(dlsymStream, rawLine))
         {
@@ -1131,39 +1234,47 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
                 continue;
             }
 
-            Module* targetMod = nullptr;
-            auto libIt = loadedLibs.find(lib);
-            if(libIt == loadedLibs.end())
+            if(seenLibs.insert(lib).second)
             {
                 if(access(lib.c_str(), R_OK) != 0)
                 {
                     std::cerr << "Warning: cannot read dlsym library '" << lib << "': "
                               << std::strerror(errno) << " (skipping)\n";
-                    loadedLibs[lib] = nullptr;
                     continue;
                 }
-                std::vector<std::string> libToLoad = {lib};
-                auto mods = setup->addExtraLibraries(libToLoad);
-                if(!mods.empty())
+                uniqueLibs.push_back(lib);
+            }
+            pending.push_back({callFunc, callInstr, sym, lib});
+        }
+
+        std::map<std::string, Module*> loadedLibs;
+        bool loadedAnyExtra = false;
+        if(!uniqueLibs.empty())
+        {
+            auto mods = setup->addExtraLibraries(uniqueLibs);
+            if(mods.size() == uniqueLibs.size())
+            {
+                for(size_t i = 0; i < uniqueLibs.size(); ++i)
                 {
-                    targetMod = mods.back();
-                    if(targetMod != nullptr)
+                    loadedLibs[uniqueLibs[i]] = mods[i];
+                    if(mods[i] != nullptr)
                         loadedAnyExtra = true;
                 }
-                loadedLibs[lib] = targetMod;
             }
             else
             {
-                targetMod = libIt->second;
+                for(auto* m : mods)
+                {
+                    if(m == nullptr) continue;
+                    loadedAnyExtra = true;
+                    const std::string mname = m->getName();
+                    for(const auto& lib : uniqueLibs)
+                    {
+                        if(mname.find(lib) != std::string::npos)
+                            loadedLibs[lib] = m;
+                    }
+                }
             }
-
-            if(targetMod == nullptr)
-            {
-                std::cerr << "Warning: failed to load dlsym library '" << lib << "' (skipping)\n";
-                continue;
-            }
-
-            dlsymRecords.push_back({callFunc, callInstr, sym, lib, targetMod, {}});
         }
 
         if(loadedAnyExtra)
@@ -1172,6 +1283,18 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
             program->accept(&resolvePLT);
             CollapsePLTPass collapsePLT(setup->getConductor());
             program->accept(&collapsePLT);
+        }
+
+        for(const auto& p : pending)
+        {
+            auto libIt = loadedLibs.find(p.libPath);
+            Module* targetMod = (libIt != loadedLibs.end()) ? libIt->second : nullptr;
+            if(targetMod == nullptr)
+            {
+                std::cerr << "Warning: failed to load dlsym library '" << p.libPath << "' (skipping)\n";
+                continue;
+            }
+            dlsymRecords.push_back({p.callerFunc, p.callInstr, p.sym, p.libPath, targetMod, {}});
         }
 
         for(auto& rec : dlsymRecords)
@@ -1493,6 +1616,7 @@ void Syspart::writeCallGraphJson(std::ostream& out, const syspart_cli::AnalysisC
                     calleeIds.push_back(it->second);
             }
             std::sort(calleeIds.begin(), calleeIds.end());
+            calleeIds.erase(std::unique(calleeIds.begin(), calleeIds.end()), calleeIds.end());
             for(uint32_t v : calleeIds)
             {
                 if(!firstEdge) out << ",\n";
@@ -1525,6 +1649,7 @@ void Syspart::writeCallGraphJson(std::ostream& out, const syspart_cli::AnalysisC
                     calleeIds.push_back(it->second);
             }
             std::sort(calleeIds.begin(), calleeIds.end());
+            calleeIds.erase(std::unique(calleeIds.begin(), calleeIds.end()), calleeIds.end());
             for(uint32_t v : calleeIds)
             {
                 if(!firstEdge) out << ",\n";
@@ -1544,28 +1669,68 @@ void Syspart::writeCallGraphJson(std::ostream& out, const syspart_cli::AnalysisC
     std::cerr << "Write call graph JSON: " << std::dec << duration.count() << " seconds\n";
 }
 
-int Syspart::runCallgraph(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
+namespace {
+struct PrimaryOutput {
+    std::ofstream file;
+    std::ostream* stream = &std::cout;
+    std::string path;
+
+    bool open(const std::string& p) {
+        path = p;
+        if(path.empty()) {
+            stream = &std::cout;
+            return true;
+        }
+        file.open(path);
+        if(!file.is_open()) {
+            std::cerr << "Error: cannot open '" << path << "' for writing\n";
+            return false;
+        }
+        stream = &file;
+        return true;
+    }
+
+    bool finish() {
+        if(!path.empty()) {
+            file.close();
+            if(!file) {
+                std::cerr << "Error: failed writing output to '" << path << "'\n";
+                return false;
+            }
+        }
+        return true;
+    }
+};
+} // namespace
+
+int Syspart::runCallgraph(const syspart_cli::AnalysisConfig& cfg)
 {
     std::vector<Function*> resolvedRoots;
     if(!buildCallGraph(cfg, resolvedRoots))
         return 1;
 
+    if(cfg.format == syspart_cli::OutputFormat::Json && cfg.includeDirectSyscalls)
+    {
+        findDirectSyscalls();
+    }
+
+    PrimaryOutput primary;
+    if(!primary.open(cfg.outputPath))
+        return 1;
+    std::ostream& out = *primary.stream;
+
     if(cfg.format == syspart_cli::OutputFormat::Json)
     {
-        if(cfg.includeDirectSyscalls)
-        {
-            findDirectSyscalls();
-        }
         writeCallGraphJson(out, cfg, resolvedRoots, cfg.includeDirectSyscalls);
     }
     else
     {
         ip_callgraph.printCallGraphWithCallsites(out);
     }
-    return 0;
+    return primary.finish() ? 0 : 1;
 }
 
-int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
+int Syspart::runSyscalls(const syspart_cli::AnalysisConfig& cfg)
 {
     using syspart_cli::OutputFormat;
     using syspart_cli::RootMode;
@@ -1586,7 +1751,7 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
         {
             for(const auto& spec : cfg.queryFuncs)
             {
-                auto* f = resolveFunctionSpec(spec);
+                auto* f = resolveFunctionSpec(spec, filterMod);
                 if(f == nullptr)
                 {
                     std::cerr << "Error: function '" << spec << "' not found\n";
@@ -1595,6 +1760,11 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
                 filterFuncs.insert(f);
             }
         }
+
+        PrimaryOutput primary;
+        if(!primary.open(cfg.outputPath))
+            return 1;
+        std::ostream& out = *primary.stream;
 
         if(cfg.format == OutputFormat::Json)
         {
@@ -1638,6 +1808,8 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
                             writeJsonString(out, f->getName());
                             out << ", \"addr\": ";
                             writeHexAddrJson(out, f->getAddress());
+                            out << ", \"instr_addr\": ";
+                            writeHexAddrJson(out, kv.first->getAddress());
                             out << ", \"module\": ";
                             writeJsonString(out, m->getName());
                             out << ", \"name\": ";
@@ -1655,7 +1827,7 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
             out << "  ]\n";
             out << "}\n";
         }
-        return 0;
+        return primary.finish() ? 0 : 1;
     }
 
     std::vector<Function*> resolvedRoots;
@@ -1675,6 +1847,11 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
 
     if(cfg.perFunction)
     {
+        PrimaryOutput primary;
+        if(!primary.open(cfg.outputPath))
+            return 1;
+        std::ostream& out = *primary.stream;
+
         out << "{\n";
         bool firstMod = true;
         for(auto mod : CIter::children(program))
@@ -1730,7 +1907,7 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
         }
         if(!firstMod) out << "\n";
         out << "}\n";
-        return 0;
+        return primary.finish() ? 0 : 1;
     }
 
     std::vector<Function*> targets;
@@ -1768,6 +1945,11 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
     duration = duration_cast<seconds>(stop - start);
     std::cerr << "Combined syscalls generation: " << std::dec << duration.count() << " seconds\n";
 
+    PrimaryOutput primary;
+    if(!primary.open(cfg.outputPath))
+        return 1;
+    std::ostream& out = *primary.stream;
+
     if(cfg.format == OutputFormat::Text)
     {
         for(size_t i = 0; i < combined.size(); ++i)
@@ -1804,7 +1986,7 @@ int Syspart::runSyscalls(std::ostream& out, const syspart_cli::AnalysisConfig& c
         out << "]\n";
         out << "}\n";
     }
-    return 0;
+    return primary.finish() ? 0 : 1;
 }
 
 bool Syspart::saveCallGraphIfRequested(const syspart_cli::AnalysisConfig& cfg,
@@ -1843,15 +2025,12 @@ bool Syspart::saveCallGraphIfRequested(const syspart_cli::AnalysisConfig& cfg,
     return true;
 }
 
-int Syspart::runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
+int Syspart::runArgs(const syspart_cli::AnalysisConfig& cfg)
 {
     using syspart_cli::OutputFormat;
 
     std::vector<Function*> resolvedRoots;
     if(!buildCallGraph(cfg, resolvedRoots))
-        return 1;
-
-    if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/false))
         return 1;
 
     struct ResolvedArgQuery {
@@ -1895,6 +2074,14 @@ int Syspart::runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
         queries.push_back({target, q.regId, q.argLabel});
     }
 
+    if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/false))
+        return 1;
+
+    PrimaryOutput primary;
+    if(!primary.open(cfg.outputPath))
+        return 1;
+    std::ostream& out = *primary.stream;
+
     SyspartUtility util(program, &ip_callgraph, 0);
     util.initialize();
 
@@ -1903,10 +2090,9 @@ int Syspart::runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
         util.setArgOutput(&out, nullptr);
         for(const auto& q : queries)
         {
-            std::unordered_set<UDResult> res;
-            util.getArgumentsPassedToFunction(q.func, q.regId, res);
+            util.resolveFunctionArguments(q.func, q.regId);
         }
-        return 0;
+        return primary.finish() ? 0 : 1;
     }
 
     // Structured JSON output
@@ -1926,8 +2112,7 @@ int Syspart::runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
         const auto& q = queries[qi];
         std::vector<ArgCallsiteResult> callsites;
         util.setArgOutput(nullptr, &callsites);
-        std::unordered_set<UDResult> res;
-        util.getArgumentsPassedToFunction(q.func, q.regId, res);
+        util.resolveFunctionArguments(q.func, q.regId);
 
         out << "    {\n";
         out << "      \"function\": ";
@@ -1981,10 +2166,10 @@ int Syspart::runArgs(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
 
     out << "  ]\n";
     out << "}\n";
-    return 0;
+    return primary.finish() ? 0 : 1;
 }
 
-int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& cfg)
+int Syspart::runPartition(const syspart_cli::AnalysisConfig& cfg)
 {
     using syspart_cli::OutputFormat;
 
@@ -2036,9 +2221,6 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
     // Instruction-level CFG reachability submode (--reachable-to)
     if(!cfg.reachableToFunc.empty())
     {
-        if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/false))
-            return 1;
-
         Function* targetFunc = resolveFunctionSpec(cfg.reachableToFunc);
         if(targetFunc == nullptr)
         {
@@ -2046,10 +2228,14 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
             return 1;
         }
 
+        if(!saveCallGraphIfRequested(cfg, resolvedRoots, /*directSyscallsComputed=*/false))
+            return 1;
+
         bool isReachable = false;
         if(ip_callgraph.getNode(targetFunc) != nullptr)
         {
-            stack_of_nodes_visited_nodes.clear();
+            std::unordered_set<IPCallGraphNode*> visitedNodes;
+            bool allATExpanded = false;
             std::stack<std::pair<IPCallGraphNode*, address_t>> st;
             std::set<std::pair<IPCallGraphNode*, address_t>> visited;
             st.push({partNode, partAddr});
@@ -2066,7 +2252,7 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
                 if(curFunc == nullptr)
                     continue;
 
-                if(findFunctionsReachable(cur.second, curFunc, targetFunc->getName()))
+                if(findFunctionsReachable(cur.second, curFunc, targetFunc, visitedNodes, allATExpanded))
                 {
                     isReachable = true;
                     break;
@@ -2084,6 +2270,11 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
                 }
             }
         }
+
+        PrimaryOutput primary;
+        if(!primary.open(cfg.outputPath))
+            return 1;
+        std::ostream& out = *primary.stream;
 
         if(cfg.format == OutputFormat::Text)
         {
@@ -2113,7 +2304,7 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
             out << "  \"reachable\": " << (isReachable ? "true" : "false") << "\n";
             out << "}\n";
         }
-        return 0;
+        return primary.finish() ? 0 : 1;
     }
 
     // Temporal syscall partitioning submode
@@ -2165,47 +2356,52 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
     std::set<int> finiSyscalls = getSyscallsofFini();
     totSyscalls.insert(finiSyscalls.begin(), finiSyscalls.end());
 
+    const auto& allATListPtr = ip_callgraph.getAllATListPtr();
+    bool partAllATExpanded = false;
     std::stack<Function*> partFnsStack;
     for(auto* f : finiFuncs) partFnsStack.push(f);
     for(auto* f : partitionFns) partFnsStack.push(f);
-    std::set<Function*> visitedPartitionFns;
+    std::unordered_set<Function*> visitedPartitionFns;
     while(!partFnsStack.empty())
     {
         Function* f = partFnsStack.top();
         partFnsStack.pop();
-        if(visitedPartitionFns.count(f) != 0)
+        if(!visitedPartitionFns.insert(f).second)
             continue;
-        visitedPartitionFns.insert(f);
 
         auto* ipNode = ip_callgraph.getNode(f);
         if(ipNode == nullptr)
             continue;
 
-        const auto& directCh = ipNode->getDirectChildrenRef();
-        const auto& indirectCh = ipNode->getIndirectChildrenRef();
         for(auto bl : CIter::children(f))
         {
             for(auto instr : CIter::children(bl))
             {
+                (void)instr;
                 partitionSize++;
-                auto dIt = directCh.find(instr->getAddress());
-                if(dIt != directCh.end())
-                {
-                    for(auto* ip : *(dIt->second))
-                    {
-                        if(visitedPartitionFns.count(ip->getFunction()) == 0)
-                            partFnsStack.push(ip->getFunction());
-                    }
-                }
-                auto indIt = indirectCh.find(instr->getAddress());
-                if(indIt != indirectCh.end())
-                {
-                    for(auto* ip : *(indIt->second))
-                    {
-                        if(visitedPartitionFns.count(ip->getFunction()) == 0)
-                            partFnsStack.push(ip->getFunction());
-                    }
-                }
+            }
+        }
+
+        for(const auto& dIt : ipNode->getDirectChildrenRef())
+        {
+            for(auto* ip : *(dIt.second))
+            {
+                if(visitedPartitionFns.count(ip->getFunction()) == 0)
+                    partFnsStack.push(ip->getFunction());
+            }
+        }
+        for(const auto& indIt : ipNode->getIndirectChildrenRef())
+        {
+            if(allATListPtr && indIt.second == allATListPtr)
+            {
+                if(partAllATExpanded)
+                    continue;
+                partAllATExpanded = true;
+            }
+            for(auto* ip : *(indIt.second))
+            {
+                if(visitedPartitionFns.count(ip->getFunction()) == 0)
+                    partFnsStack.push(ip->getFunction());
             }
         }
     }
@@ -2228,6 +2424,11 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
 
     const size_t atCount = ip_callgraph.getGlobalATList().size();
 
+    PrimaryOutput primary;
+    if(!primary.open(cfg.outputPath))
+        return 1;
+    std::ostream& out = *primary.stream;
+
     if(cfg.format == OutputFormat::Text)
     {
         out << "MAINLOOP " << std::dec << totSyscalls.size() << "\n";
@@ -2243,7 +2444,7 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
         out << "MAIN " << std::dec << startSyscalls.size() << "\n";
         out << "AT " << std::dec << atCount << "\n";
         out << "PARTITION_SIZE " << std::dec << partitionSize << "\n";
-        return 0;
+        return primary.finish() ? 0 : 1;
     }
 
     out << "{\n";
@@ -2297,7 +2498,7 @@ int Syspart::runPartition(std::ostream& out, const syspart_cli::AnalysisConfig& 
     out << "  \"at_count\": " << std::dec << atCount << ",\n";
     out << "  \"partition_size\": " << std::dec << partitionSize << "\n";
     out << "}\n";
-    return 0;
+    return primary.finish() ? 0 : 1;
 }
 
 /******* INFO ABOUT AT FUNCTIONS AND WHERE IT IS ADDRESS TAKEN ***********/

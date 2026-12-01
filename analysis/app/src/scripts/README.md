@@ -28,19 +28,19 @@ This directory contains shell and Python scripts that wrap `./syspart` for scala
 python3 src/scripts/syspart_post.py <subcommand> <callgraph.json|-> [options]
 ```
 
-Operates directly on the compact JSON emitted by `syspart callgraph` (or `--save-callgraph`), using a virtual `AT_HUB` node during BFS so queries run in `O(|V| + |E_compact|)` without expanding `|unresolved_icalls| x |global_at|` edges. All subcommands support `-f, --format text|json` and `-` for `stdin`.
+Operates directly on the compact JSON emitted by `syspart callgraph` (or `--save-callgraph`), using a virtual AT hub during BFS so queries run in `O(|V| + |E_compact|)` without expanding `|unresolved_icalls| x |global_at|` edges. All subcommands support `-f, --format text|json`, `-o, --output <path>`, and `-` for `stdin`.
 
 | Subcommand | Purpose | Key Options |
 | --- | --- | --- |
-| `syscalls` | Reachable syscalls from roots, `--entry`, `--entry-file`, or `--all`. | `--log <path>` (shortest witness paths), `--entry`, `--entry-file`, `--all` |
-| `diff` | Filtered syscalls: `syscalls(--from) - syscalls(--exclude)`. | `--from <fn>`, `--exclude <fn>` |
+| `syscalls` | Reachable syscalls from roots, `--from`/`--entry`, `--from-file`/`--entry-file`, or `--all`/`--all-entries`. | `--log <path>` (shortest witness paths), `--from`/`--entry`, `--from-file`/`--entry-file`, `--all`, `--direct-only` |
+| `diff` | Filtered syscalls: `syscalls(--from) - syscalls(--exclude)`. | `--from`/`--entry <fn>`, `--exclude <fn>`, `--direct-only` |
 | `aict` | Average Indirect Call Target (overall + executable-only) and global AT count (safe on 0 indirect calls). | `-f text\|json` |
-| `edges` | Export edges filtered by `--type direct\|indirect\|indirect-resolved\|all` or `--module`. | `--type`, `--module` |
-| `trace` | Trace direct-parent call paths from `--func` upward toward `--root`, flagging AT and indirect callers. | `--func`, `--root` |
+| `edges` | Export edges filtered by type or caller module. | `--type all\|direct\|indirect\|resolved\|unresolved`, `--module <name>`, `--no-expand-at` |
+| `trace` | Trace direct-parent call paths from positional `<func>...` upward toward root, flagging AT and indirect callers. | `<func> [<func> ...]` |
 | `at-syscalls` | Direct syscalls reachable via direct edges from each function in `global_at`. | `-f text\|json` |
-| `path` | Reachability check and shortest call path between `--from` and `--to`. | `--from`, `--to` |
-| `module-syscalls` | Direct syscalls of a specific module. | `--module <name>` |
-| `partition-size` | Total instruction count across `--func` and all transitively reachable functions. | `--func <name>` |
+| `path` | Reachability check and shortest call path between `--from` and `--to`. | `--from`, `--to`, `--direct-only` |
+| `module-syscalls` | Direct syscalls of a specific module (within the callgraph). | `--module <name>` |
+| `partition-size` | Total instruction count across `--func` and all transitively reachable functions. | `--func <name>`, `--direct-only` |
 | `functions` | List functions in the callgraph, optionally filtered by `--module` or `--at-only`. | `--module`, `--at-only` |
 
 ---

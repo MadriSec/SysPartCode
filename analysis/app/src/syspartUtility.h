@@ -22,9 +22,14 @@ struct UDResult
 
 	bool operator==(const UDResult& l) const
   	{
-    	 if((l.type == this->type) && (l.addr == this->addr) && (l.desc == this->desc) && ((l.func)->getName() == (this->func)->getName()))
+    	 if((l.type != this->type) || (l.addr != this->addr) || (l.desc != this->desc))
+    	 	return false;
+    	 if(l.func == this->func)
     	 	return true;
-    	 return false;
+    	 if(l.func == nullptr || this->func == nullptr)
+    	 	return false;
+    	 return (l.func->getAddress() == this->func->getAddress()) &&
+    	        (l.func->getName() == this->func->getName());
   	}
 };
 
@@ -190,7 +195,8 @@ class SyspartUtility
 			this->argTextOut = textOut;
 			this->argResultSink = structuredOut;
 		}
-		void getArgumentsPassedToFunction(Function* func, int reg, std::unordered_set<UDResult>& results_out);		
+		void getArgumentsPassedToFunction(Function* func, int reg, std::unordered_set<UDResult>& results_out);
+		void resolveFunctionArguments(Function* func, int reg);
 		void findRegDef(Function* func, UDState *state, int reg, std::unordered_set<UDResult>& results_out);
 		bool findIndirectCallTargets(IPCallGraphNode* n);
 		string getFunctionName(address_t addr);
@@ -221,6 +227,7 @@ class SyspartUtility
 		void ensureAddrIndex();
 		std::ostream* argTextOut = nullptr;
 		std::vector<ArgCallsiteResult>* argResultSink = nullptr;
+		bool suppressArgEmission = false;
 
 		void getArgumentsPassedToFunction_helper(Function* func, int reg, std::unordered_set<UDResult>& results_out);
 	    	void findRegDef_helper(Function* func, UDState *state, int reg, std::unordered_set<UDResult>& results_out);

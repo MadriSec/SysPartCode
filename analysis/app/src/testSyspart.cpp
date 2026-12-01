@@ -1,6 +1,11 @@
+#include <cerrno>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <iostream>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "cli.h"
 #include "syspart.h"
@@ -8,6 +13,36 @@
 #include "conductor/setup.h"
 #include "pass/collapseplt.h"
 #include "pass/resolveplt.h"
+
+namespace {
+bool checkOutputPathWritable(const std::string& path)
+{
+    if(path.empty()) return true;
+    struct stat st{};
+    if(stat(path.c_str(), &st) == 0)
+    {
+        if(S_ISDIR(st.st_mode))
+        {
+            std::cerr << "Error: output path '" << path << "' is a directory\n";
+            return false;
+        }
+        if(access(path.c_str(), W_OK) != 0)
+        {
+            std::cerr << "Error: cannot write to '" << path << "': " << std::strerror(errno) << "\n";
+            return false;
+        }
+        return true;
+    }
+    size_t slash = path.find_last_of('/');
+    std::string dir = (slash == std::string::npos) ? "." : (slash == 0 ? "/" : path.substr(0, slash));
+    if(access(dir.c_str(), W_OK | X_OK) != 0)
+    {
+        std::cerr << "Error: cannot create '" << path << "': " << std::strerror(errno) << "\n";
+        return false;
+    }
+    return true;
+}
+} // namespace
 
 int main(int argc, char* argv[])
 {
@@ -23,28 +58,10 @@ int main(int argc, char* argv[])
 
     const auto& cfg = parsed.config;
 
-    std::ofstream outFile;
-    std::ostream* out = &std::cout;
-    if(!cfg.outputPath.empty())
-    {
-        outFile.open(cfg.outputPath);
-        if(!outFile.is_open())
-        {
-            std::cerr << "Error: cannot open '" << cfg.outputPath << "' for writing\n";
-            return 1;
-        }
-        out = &outFile;
-    }
-
-    if(!cfg.saveCallgraphPath.empty())
-    {
-        std::ofstream probe(cfg.saveCallgraphPath);
-        if(!probe.is_open())
-        {
-            std::cerr << "Error: cannot open '" << cfg.saveCallgraphPath << "' for writing\n";
-            return 1;
-        }
-    }
+    if(!checkOutputPathWritable(cfg.outputPath))
+        return 1;
+    if(!checkOutputPathWritable(cfg.saveCallgraphPath))
+        return 1;
 
     auto start = high_resolution_clock::now();
 
@@ -79,27 +96,17 @@ int main(int argc, char* argv[])
     switch(cfg.command)
     {
         case Command::Callgraph:
-            rc = sp.runCallgraph(*out, cfg);
+            rc = sp.runCallgraph(cfg);
             break;
         case Command::Syscalls:
-            rc = sp.runSyscalls(*out, cfg);
+            rc = sp.runSyscalls(cfg);
             break;
         case Command::Args:
-            rc = sp.runArgs(*out, cfg);
+            rc = sp.runArgs(cfg);
             break;
         case Command::Partition:
-            rc = sp.runPartition(*out, cfg);
+            rc = sp.runPartition(cfg);
             break;
-    }
-
-    if(!cfg.outputPath.empty())
-    {
-        outFile.close();
-        if(!outFile)
-        {
-            std::cerr << "Error: failed writing output to '" << cfg.outputPath << "'\n";
-            return 1;
-        }
     }
 
     auto stop = high_resolution_clock::now();

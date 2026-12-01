@@ -286,11 +286,7 @@ To find system calls reachable from a program point at address `$addr` within fu
 ./syspart partition $BINARY --func $func --addr $addr -o partition.json
 ```
 
-The JSON output contains `allowed_syscall_numbers` (for `skip_list_filter.py`), `allowed_syscalls`, `main_syscalls`, `filtered_syscalls`, `at_syscalls`, and `partition_size`. To extract the JSON array of allowed syscall numbers for the enforcement filter generator:
-
-```bash
-python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["allowed_syscall_numbers"]))' partition.json > syscalls.json
-```
+The JSON output contains `allowed_syscall_numbers` (accepted directly by `skip_list_filter.py`), `allowed_syscalls`, `main_syscalls`, `filtered_syscalls`, `at_syscalls`, and `partition_size`.
 
 For legacy line-oriented output (`MAINLOOP`, `JSON [...]`, `MAIN`, `AT`, `PARTITION_SIZE`), pass `--format text`:
 
