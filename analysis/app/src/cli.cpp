@@ -21,6 +21,7 @@ enum OptId {
     OPT_MODULE,
     OPT_INDIRECT,
     OPT_NO_NSS,
+    OPT_DLSYM_FILE,
     OPT_NO_SYSCALLS,
     OPT_SCOPE,
     OPT_FUNC,
@@ -249,6 +250,7 @@ CliParseResult parseCallgraph(int argc, char* argv[], const char* progName) {
         {"refine",       no_argument,       nullptr, 'i'},
         {"direct-only",  no_argument,       nullptr, 'g'},
         {"no-nss",       no_argument,       nullptr, OPT_NO_NSS},
+        {"dlsym-file",   required_argument, nullptr, OPT_DLSYM_FILE},
         {"format",       required_argument, nullptr, 'f'},
         {"output",       required_argument, nullptr, 'o'},
         {"no-syscalls",  no_argument,       nullptr, OPT_NO_SYSCALLS},
@@ -321,6 +323,9 @@ CliParseResult parseCallgraph(int argc, char* argv[], const char* progName) {
             case OPT_NO_NSS:
                 res.config.resolveNss = false;
                 break;
+            case OPT_DLSYM_FILE:
+                res.config.dlsymFile = optarg;
+                break;
             case 'f':
                 if (!parseOutputFormat(optarg, res.config.format)) {
                     std::cerr << "Error: invalid --format value '" << optarg
@@ -373,6 +378,11 @@ CliParseResult parseCallgraph(int argc, char* argv[], const char* progName) {
         res.exitCode = 1;
         return res;
     }
+    if (!res.config.dlsymFile.empty() &&
+        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
+        res.exitCode = 1;
+        return res;
+    }
 
     res.shouldRun = true;
     return res;
@@ -392,6 +402,7 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
         {"refine",            no_argument,       nullptr, 'i'},
         {"direct-only",       no_argument,       nullptr, 'g'},
         {"no-nss",            no_argument,       nullptr, OPT_NO_NSS},
+        {"dlsym-file",        required_argument, nullptr, OPT_DLSYM_FILE},
         {"scope",             required_argument, nullptr, OPT_SCOPE},
         {"func",              required_argument, nullptr, OPT_FUNC},
         {"per-function",      no_argument,       nullptr, OPT_PER_FUNCTION},
@@ -473,6 +484,9 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
             case OPT_NO_NSS:
                 res.config.resolveNss = false;
                 noNssExplicit = true;
+                break;
+            case OPT_DLSYM_FILE:
+                res.config.dlsymFile = optarg;
                 break;
             case OPT_SCOPE:
                 if (!parseSyscallScope(optarg, res.config.syscallScope)) {
@@ -569,9 +583,9 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
             res.exitCode = 2;
             return res;
         }
-        if (indirectExplicit || noNssExplicit || !res.config.saveCallgraphPath.empty() ||
-            cgFormatExplicit || noJsonSyscallsExplicit) {
-            std::cerr << "Error: FCG options (--indirect/-i/-g, --no-nss, --save-callgraph) are not valid with --scope direct\n";
+        if (indirectExplicit || noNssExplicit || !res.config.dlsymFile.empty() ||
+            !res.config.saveCallgraphPath.empty() || cgFormatExplicit || noJsonSyscallsExplicit) {
+            std::cerr << "Error: FCG options (--indirect/-i/-g, --no-nss, --dlsym-file, --save-callgraph) are not valid with --scope direct\n";
             res.exitCode = 2;
             return res;
         }
@@ -587,6 +601,11 @@ CliParseResult parseSyscalls(int argc, char* argv[], const char* progName) {
     }
     if (res.config.rootMode == RootMode::EntryFile &&
         !validateInputFileReadable(res.config.entryFile, "entry file")) {
+        res.exitCode = 1;
+        return res;
+    }
+    if (!res.config.dlsymFile.empty() &&
+        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
         res.exitCode = 1;
         return res;
     }
@@ -609,6 +628,7 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
         {"refine",            no_argument,       nullptr, 'i'},
         {"direct-only",       no_argument,       nullptr, 'g'},
         {"no-nss",            no_argument,       nullptr, OPT_NO_NSS},
+        {"dlsym-file",        required_argument, nullptr, OPT_DLSYM_FILE},
         {"func",              required_argument, nullptr, OPT_FUNC},
         {"arg",               required_argument, nullptr, OPT_ARG},
         {"query",             required_argument, nullptr, OPT_QUERY},
@@ -691,6 +711,9 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
                 break;
             case OPT_NO_NSS:
                 res.config.resolveNss = false;
+                break;
+            case OPT_DLSYM_FILE:
+                res.config.dlsymFile = optarg;
                 break;
             case OPT_FUNC:
                 if (!singleFunc.empty()) {
@@ -829,6 +852,11 @@ CliParseResult parseArgs(int argc, char* argv[], const char* progName) {
         res.exitCode = 1;
         return res;
     }
+    if (!res.config.dlsymFile.empty() &&
+        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
+        res.exitCode = 1;
+        return res;
+    }
 
     res.shouldRun = true;
     return res;
@@ -848,6 +876,7 @@ CliParseResult parsePartition(int argc, char* argv[], const char* progName) {
         {"refine",            no_argument,       nullptr, 'i'},
         {"direct-only",       no_argument,       nullptr, 'g'},
         {"no-nss",            no_argument,       nullptr, OPT_NO_NSS},
+        {"dlsym-file",        required_argument, nullptr, OPT_DLSYM_FILE},
         {"func",              required_argument, nullptr, OPT_FUNC},
         {"addr",              required_argument, nullptr, OPT_ADDR},
         {"reachable-to",      required_argument, nullptr, OPT_REACHABLE_TO},
@@ -927,6 +956,9 @@ CliParseResult parsePartition(int argc, char* argv[], const char* progName) {
                 break;
             case OPT_NO_NSS:
                 res.config.resolveNss = false;
+                break;
+            case OPT_DLSYM_FILE:
+                res.config.dlsymFile = optarg;
                 break;
             case OPT_FUNC:
                 res.config.partitionFunc = optarg;
@@ -1020,6 +1052,11 @@ CliParseResult parsePartition(int argc, char* argv[], const char* progName) {
         res.exitCode = 1;
         return res;
     }
+    if (!res.config.dlsymFile.empty() &&
+        !validateInputFileReadable(res.config.dlsymFile, "dlsym file")) {
+        res.exitCode = 1;
+        return res;
+    }
 
     res.shouldRun = true;
     return res;
@@ -1060,7 +1097,8 @@ void printCallgraphHelp(const char* progName) {
         << "      --indirect <mode>        Indirect edge model: refine (default), at, none\n"
         << "  -i, --refine                 Alias for --indirect refine\n"
         << "  -g, --direct-only            Alias for --indirect none\n"
-        << "      --no-nss                 Disable glibc NSS backend resolution\n\n"
+        << "      --no-nss                 Disable glibc NSS backend resolution\n"
+        << "      --dlsym-file <path>      Load extra dlsym libraries/symbols into FCG\n\n"
         << "Output:\n"
         << "  -f, --format <json|text>     Output format (default: json)\n"
         << "  -o, --output <path>          Write output to file (default: stdout)\n"
@@ -1086,7 +1124,8 @@ void printSyscallsHelp(const char* progName) {
         << "      --indirect <mode>           Indirect edge model: refine (default), at, none\n"
         << "  -i, --refine                    Alias for --indirect refine\n"
         << "  -g, --direct-only               Alias for --indirect none\n"
-        << "      --no-nss                    Disable glibc NSS backend resolution\n\n"
+        << "      --no-nss                    Disable glibc NSS backend resolution\n"
+        << "      --dlsym-file <path>         Load extra dlsym libraries/symbols into FCG\n\n"
         << "Output:\n"
         << "  -f, --format <text|json>        Output format (default: text; json for --per-function)\n"
         << "  -o, --output <path>             Write syscall output to file (default: stdout)\n"
@@ -1118,7 +1157,8 @@ void printArgsHelp(const char* progName) {
         << "      --indirect <mode>           Indirect edge model: refine (default), at, none\n"
         << "  -i, --refine                    Alias for --indirect refine\n"
         << "  -g, --direct-only               Alias for --indirect none\n"
-        << "      --no-nss                    Disable glibc NSS backend resolution\n\n"
+        << "      --no-nss                    Disable glibc NSS backend resolution\n"
+        << "      --dlsym-file <path>         Load extra dlsym libraries/symbols into FCG\n\n"
         << "Output:\n"
         << "  -f, --format <text|json>        Output format (default: text)\n"
         << "  -o, --output <path>             Write output to file (default: stdout)\n"
@@ -1147,7 +1187,8 @@ void printPartitionHelp(const char* progName) {
         << "      --indirect <mode>           Indirect edge model: refine (default), at, none\n"
         << "  -i, --refine                    Alias for --indirect refine\n"
         << "  -g, --direct-only               Alias for --indirect none\n"
-        << "      --no-nss                    Disable glibc NSS backend resolution\n\n"
+        << "      --no-nss                    Disable glibc NSS backend resolution\n"
+        << "      --dlsym-file <path>         Load extra dlsym libraries/symbols into FCG\n\n"
         << "Output:\n"
         << "  -f, --format <json|text>        Output format (default: json)\n"
         << "  -o, --output <path>             Write output to file (default: stdout)\n"

@@ -103,7 +103,6 @@ class Syspart
 		void run12(bool direct, bool icanalysisFlag);
 		void getPartitionSize(bool direct, bool icanalysisFlag, string fname);
 		void printAICT(bool icanalysisFlag);	//Average Indirect Call Target
-		void getSyscallsFromDlsym(bool direct, bool icanalysisFlag, string file_name);
 		int getNoReturnFnCount();
 		void printDirectSyscalls();
 		void printDisass(string fname);

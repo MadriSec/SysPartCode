@@ -59,6 +59,7 @@ struct AnalysisConfig {
     // FCG construction options
     IndirectMode indirectMode = IndirectMode::Refine;
     bool resolveNss = true;
+    std::string dlsymFile;
     bool verbose = false;
 
     // Primary output

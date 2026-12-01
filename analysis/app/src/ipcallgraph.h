@@ -483,6 +483,7 @@ class IPCallGraph
 	{
 		globalATList.insert(func);
 	}
+	void expandGlobalATList(const std::vector<Function*>& extraATFuncs);
 	void pruneIndirectEdges(IPCallGraphNode* node); //Function to prune indirect edges according to temporal specialization
 	void resolveNss(ConductorSetup* setup);
 	void addNssFunc(Function* func)

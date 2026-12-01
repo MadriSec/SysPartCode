@@ -185,6 +185,33 @@ void IPCallGraph::addFunctionRoot(Function * func) {
     }
 }
 
+void IPCallGraph::expandGlobalATList(const std::vector<Function*>& extraATFuncs) {
+    bool addedAny = false;
+    for (auto* f : extraATFuncs) {
+        if (!f) continue;
+        globalATList.insert(f);
+        auto it = nodeMap.find(f);
+        IPCallGraphNode* node_f = nullptr;
+        if (it == nodeMap.end()) {
+            node_f = new IPCallGraphNode(f, listManager);
+            nodeMap[f] = node_f;
+        } else {
+            node_f = it->second;
+        }
+        if (allAT.insert(node_f).second) {
+            node_f->setAllATParentHub(&unresolvedIndirectCallSites, &unresolvedIndirectCallers);
+            addedAny = true;
+        }
+    }
+    if (!addedAny) return;
+
+    std::vector<IPCallGraphNode*> allATVec(allAT.begin(), allAT.end());
+    allATListPtr = listManager.getOrCreate(allATVec);
+    for (const auto& site : unresolvedIndirectCallSites) {
+        site.second->insertSharedIndirectTargetList(site.first, allATListPtr);
+    }
+}
+
 void IPCallGraph::setRoot(Function * func) {
     startfunc = func;
     functionRoots.push_back(func);

@@ -4,10 +4,14 @@
 using namespace std::chrono; 
 
 
+#include <unistd.h>
+
 #include "syspart.h"
 #include "loopanalysis.h"
 //#include "dominance.h"
 #include "pass/findsyscalls.h"
+#include "pass/resolveplt.h"
+#include "pass/collapseplt.h"
 #include "conductor/interface.h"
 #include "elf/elfdynamic.h"
 #include "analysis/usedef.h"
@@ -1251,6 +1255,69 @@ size_t countFunctionInstructions(Function* f)
     return count;
 }
 
+struct DlsymRecord {
+    Function* callerFunc = nullptr;
+    Instruction* callInstr = nullptr;
+    std::string sym;
+    std::string libPath;
+    Module* mod = nullptr;
+    std::vector<Function*> symFuncs;
+};
+
+std::vector<Function*> resolveDlsymSymbolFunctions(Module* mod, const std::string& sym)
+{
+    std::vector<Function*> result;
+    if(mod == nullptr)
+        return result;
+
+    for(auto f : CIter::functions(mod))
+    {
+        if(f->getName() == sym || f->hasName(sym))
+        {
+            result.push_back(f);
+            return result;
+        }
+    }
+
+    // If not a direct function symbol, check global struct/vtable variables for function pointers.
+    for(auto region : CIter::regions(mod))
+    {
+        for(auto ds : CIter::children(region))
+        {
+            for(auto gl : ds->getGlobalVariables())
+            {
+                if(gl->getName() != sym)
+                    continue;
+                const address_t st = gl->getAddress();
+                const address_t en = st + gl->getSize();
+                for(auto dv : CIter::children(ds))
+                {
+                    if(dv->getAddress() < st || dv->getAddress() >= en)
+                        continue;
+                    auto dvLink = dv->getDest();
+                    if(!dvLink)
+                        continue;
+                    auto dvTarget = dvLink->getTarget();
+                    if(!dvTarget)
+                        continue;
+                    if(auto* globalFun = dynamic_cast<Function*>(dvTarget))
+                    {
+                        result.push_back(globalFun);
+                    }
+                    else if(auto* plt = dynamic_cast<PLTTrampoline*>(dvTarget))
+                    {
+                        if(auto* pltTarget = dynamic_cast<Function*>(plt->getTarget()))
+                        {
+                            result.push_back(pltTarget);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return result;
+}
+
 } // namespace
 
 bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector<Function*>& resolvedRoots)
@@ -1259,6 +1326,133 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
     using syspart_cli::RootMode;
 
     resolvedRoots.clear();
+
+    // Load extra libraries and resolve dlsym records up front so they participate in
+    // PLT resolution, --all-entries, and FCG construction.
+    std::vector<DlsymRecord> dlsymRecords;
+    if(!cfg.dlsymFile.empty())
+    {
+        std::ifstream dlsymStream(cfg.dlsymFile);
+        if(!dlsymStream.is_open())
+        {
+            std::cerr << "Error: could not open dlsym file '" << cfg.dlsymFile << "'\n";
+            return false;
+        }
+
+        std::map<std::string, Module*> loadedLibs;
+        bool loadedAnyExtra = false;
+        std::string rawLine;
+        while(std::getline(dlsymStream, rawLine))
+        {
+            std::string line = trimLine(rawLine);
+            if(line.empty() || line[0] == '#')
+                continue;
+
+            std::istringstream ss(line);
+            std::string fn, addrStr, sym, lib;
+            if(!(ss >> fn >> addrStr >> sym >> lib))
+            {
+                std::cerr << "Warning: skipping malformed dlsym line: " << line << "\n";
+                continue;
+            }
+            if(sym == "UNKNOWN")
+                continue;
+
+            char* endPtr = nullptr;
+            errno = 0;
+            unsigned long long callAddrVal = std::strtoull(addrStr.c_str(), &endPtr, 16);
+            if(errno != 0 || endPtr == nullptr || *endPtr != '\0')
+            {
+                std::cerr << "Warning: invalid callsite address '" << addrStr << "' in dlsym file (skipping)\n";
+                continue;
+            }
+            address_t callAddr = static_cast<address_t>(callAddrVal);
+
+            Function* callFunc = nullptr;
+            Instruction* callInstr = nullptr;
+            for(auto module : CIter::children(program))
+            {
+                for(auto func : CIter::functions(module))
+                {
+                    if(func->getName() != fn && !func->hasName(fn))
+                        continue;
+                    for(auto bl : CIter::children(func))
+                    {
+                        for(auto instr : CIter::children(bl))
+                        {
+                            if(instr->getAddress() == callAddr)
+                            {
+                                callFunc = func;
+                                callInstr = instr;
+                                break;
+                            }
+                        }
+                        if(callInstr != nullptr) break;
+                    }
+                    if(callInstr != nullptr) break;
+                }
+                if(callInstr != nullptr) break;
+            }
+            if(callFunc == nullptr || callInstr == nullptr)
+            {
+                std::cerr << "Warning: dlsym callsite " << fn << "@0x" << std::hex << callAddr
+                          << std::dec << " not found (skipping)\n";
+                continue;
+            }
+
+            Module* targetMod = nullptr;
+            auto libIt = loadedLibs.find(lib);
+            if(libIt == loadedLibs.end())
+            {
+                if(access(lib.c_str(), R_OK) != 0)
+                {
+                    std::cerr << "Warning: cannot read dlsym library '" << lib << "': "
+                              << std::strerror(errno) << " (skipping)\n";
+                    loadedLibs[lib] = nullptr;
+                    continue;
+                }
+                std::vector<std::string> libToLoad = {lib};
+                auto mods = setup->addExtraLibraries(libToLoad);
+                if(!mods.empty())
+                {
+                    targetMod = mods.back();
+                    if(targetMod != nullptr)
+                        loadedAnyExtra = true;
+                }
+                loadedLibs[lib] = targetMod;
+            }
+            else
+            {
+                targetMod = libIt->second;
+            }
+
+            if(targetMod == nullptr)
+            {
+                std::cerr << "Warning: failed to load dlsym library '" << lib << "' (skipping)\n";
+                continue;
+            }
+
+            dlsymRecords.push_back({callFunc, callInstr, sym, lib, targetMod, {}});
+        }
+
+        if(loadedAnyExtra)
+        {
+            ResolvePLTPass resolvePLT(setup->getConductor());
+            program->accept(&resolvePLT);
+            CollapsePLTPass collapsePLT(setup->getConductor());
+            program->accept(&collapsePLT);
+        }
+
+        for(auto& rec : dlsymRecords)
+        {
+            rec.symFuncs = resolveDlsymSymbolFunctions(rec.mod, rec.sym);
+            if(rec.symFuncs.empty())
+            {
+                std::cerr << "Warning: dlsym symbol '" << rec.sym << "' not found in '"
+                          << rec.libPath << "' (skipping)\n";
+            }
+        }
+    }
 
     switch(cfg.rootMode)
     {
@@ -1361,6 +1555,14 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
         ip_callgraph.addFunctionRoot(resolvedRoots[i]);
     }
 
+    for(const auto& rec : dlsymRecords)
+    {
+        for(auto* sf : rec.symFuncs)
+        {
+            ip_callgraph.addFunctionRoot(sf);
+        }
+    }
+
     if(cfg.resolveNss)
     {
         ip_callgraph.resolveNss(setup);
@@ -1379,6 +1581,36 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
     if(cfg.resolveNss)
     {
         ip_callgraph.addNssEdges();
+    }
+
+    // Wire dlsym-resolved functions as address-taken at their dlsym callsite.
+    if(!dlsymRecords.empty() && cfg.indirectMode != IndirectMode::None)
+    {
+        std::vector<Function*> extraAT;
+        for(const auto& rec : dlsymRecords)
+        {
+            if(ip_callgraph.getNode(rec.callerFunc) == nullptr)
+                continue;
+            for(auto* sf : rec.symFuncs)
+            {
+                if(ip_callgraph.getNode(sf) == nullptr)
+                    continue;
+                ip_callgraph.addATFunction(rec.callInstr->getAddress(), rec.callerFunc, sf);
+                bool pruned = false;
+                if(cfg.indirectMode == IndirectMode::Refine)
+                {
+                    pruned = ip_callgraph.forwardDataFlow(rec.callerFunc, rec.callInstr, sf);
+                }
+                if(!pruned)
+                {
+                    extraAT.push_back(sf);
+                }
+            }
+        }
+        if(!extraAT.empty())
+        {
+            ip_callgraph.expandGlobalATList(extraAT);
+        }
     }
 
     finiFuncs = ip_callgraph.getFiniFuncs();
@@ -2778,352 +3010,6 @@ void Syspart::printAICT(bool icanalysisFlag)
     cout<<"GLOBAL AT LIST : "<<(ip_callgraph.getGlobalATList()).size()<<endl;
     cout<<"#APP INDIRECT CALLS : "<< napp <<endl;
     cout<<"#APP AVERAGE INDIRECT CALL TARGET : "<< (sumapp/napp) << endl;
-}
-
-void Syspart::getSyscallsFromDlsym(bool direct, bool icanalysisFlag, string file_name)
-{
-    struct data
-    {
-        Function* called_fn;
-        Instruction* called_addr;
-        Instruction* used_addr;
-        string sym;
-        string lib;
-        Module* mod;
-    };
-    vector<data> values;
-    DataFlow df;
-    for(auto module : CIter::children(program))
-    {
-        for(auto func : CIter::functions(module))
-        {
-            df.addUseDefFor(func);
-        }
-    }
-    ifstream myfile(file_name);
-    string line;
-    map<string,Module*> seen_libs;
-    if(myfile.is_open())
-    {
-        while(getline(myfile, line))
-        {
-            istringstream ss(line);
-            int i=0;
-            string fn,addr,sym,lib;
-            while(ss)
-            {
-                string word;
-                ss >> word;
-                if(i==0)
-                    fn=word;
-                else if(i==1)
-                    addr=word;
-                else if(i==2)
-                    sym=word;
-                else if(i==3)
-                    lib=word;
-                i++;
-            }
-            if(sym=="UNKNOWN")
-                continue;      
-    
-            address_t call_addr = (address_t)stol(addr, NULL, 16);
-            int flag = 0;
-            Function* call_func=NULL;
-            Instruction* call_instr=NULL;
-            for(auto module : CIter::children(program))
-            {
-                for(auto func : CIter::functions(module))
-                {
-                    if(func->getName() != fn)
-                        continue;
-                    for(auto bl : CIter::children(func))
-                    {
-                        for(auto instr : CIter::children(bl))
-                        {
-                            if(instr->getAddress() == call_addr)
-                            {
-                                call_func=func;
-                                call_instr=instr;
-                                flag = 1;
-                                break;
-                            }
-
-                        }
-                    }
-                }
-            }
-            if(flag == 0)
-            {
-                cout<<"Function "<<fn<<" with addr "<<std::hex<<call_addr<<" not found"<<endl;
-                continue;
-            }
-            
-                    Module* mm;
-                    auto it = seen_libs.find(lib);
-                    if(it == seen_libs.end())
-                    {
-                        std::vector<std::string> libToLoad;
-                        libToLoad.push_back(lib);
-                        auto modules = setup->addExtraLibraries(libToLoad);
-                        for(auto m : modules)
-                        {
-                            mm = m;
-                        }
-                        seen_libs[lib] = mm;
-                    }
-                    else
-                    {
-                        mm=it->second;
-                    }
-                    int foundSym=0;
-                    Function* sym_func;
-                    Module* sym_mod;
-                    Instruction* used_addr = NULL;
-                    struct data d1 = {call_func, call_instr, used_addr, sym, lib, mm};
-                    
-                    
-                    values.push_back(d1);
-        }
-    }
-    else
-    {
-        cout<<"Error file"<<endl;
-    }
-    myfile.close();
-    
-    ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(start_func);
-    ip_callgraph.setIcanalysis(false);
-    ip_callgraph.resolveNss(setup);
-
-    ip_callgraph.addNssEdges();
-    for(auto v : values)
-    {
-        cout<<"Value "<<v.sym<<" "<<v.lib<<endl;
-        //Find Function obj of v.sym in v.mod
-        vector<Function*> sym_funcs;
-        int sym_found=0;
-        for(auto f : CIter::functions(v.mod))
-        {
-            if(f->getName() == v.sym)
-            {
-                sym_found=1;
-                sym_funcs.push_back(f);
-                break;
-            }
-        }
-        if(sym_found == 0)
-        {
-            for(auto region : CIter::regions(v.mod))
-            {
-                for(auto ds : CIter::children(region))
-                {
-                    for(auto gl : ds->getGlobalVariables())
-                    {
-                        if(gl->getName() == v.sym)
-                        {
-                            auto st = gl->getAddress();
-                            auto en = gl->getAddress() + gl->getSize();
-                            cout<<"Global variable at address "<<std::hex<<st<<" and  "<<en<<endl;
-                            for(auto dv : CIter::children(ds))
-                            {
-                                cout<<"\n \t \t \t \t"<<std::hex<<dv->getAddress()<<" " <<dv->getName()<<" Size "<<dv->getSize()<<endl;
-                                if(dv->getAddress() >= st && dv->getAddress() < en)
-                                {
-                                    auto dvLink = dv->getDest();
-                                    if(dvLink)
-                                    {
-                                        auto dvTarget = dvLink->getTarget();
-                                        if(dvTarget)
-                                        {
-                                            auto dvTargetAddr = dvLink->getTargetAddress();
-                                            if(Function* global_fun = dynamic_cast<Function*>(dvTarget))
-                                            {
-                                                cout<<"Link to function "<<global_fun->getName()<<endl;
-                                                sym_funcs.push_back(global_fun);
-                                                sym_found=1; 
-                                            }
-                                            else if(auto plt = dynamic_cast<PLTTrampoline *>(dvTarget))
-                                            {
-                                                if(auto plt_target = dynamic_cast<Function *>(plt->getTarget()))
-                                                {
-                                                    cout<<"Link to PLT "<<plt_target->getName()<<endl;
-                                                    sym_funcs.push_back(global_fun);
-                                                    sym_found=1;
-                                                }
-                                            }
-                                      
-                                            else if(DataSection* global_data = dynamic_cast<DataSection*>(dvTarget))
-                                            {
-                                                cout<<"Refers to "<<dvLink->getTargetAddress()<<" DS "<<global_data->getName()<<endl;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if(sym_found == 0)
-        {
-            cout<<"No sym "<<v.sym<<" found in "<<v.lib<<endl;
-            continue;
-        }
-        for(auto sym_func : sym_funcs)
-        {
-            ip_callgraph.addFunctionRoot(sym_func);
-        }
-        
-    }
-    cout<<"Going to generate"<<endl;
-    ip_callgraph.generate();
-    finiFuncs = ip_callgraph.getFiniFuncs();
-    initFuncs = ip_callgraph.getInitFuncs();
-    cout<<"Generation done"<<endl;
-    /*for(auto f : ip_callgraph.nodeMap)
-    {
-        cout<<(f.first)->getName()<<" "<<(f.first)->getParent()->getParent()->getName()<<endl;
-    }*/
-    vector<IPCallGraphNode*> moreAT;
-    for(auto v : values)
-    {
-        auto node = ip_callgraph.getNode(v.called_fn);
-        if(node == NULL)
-        {
-            cout<<"No node with "<<v.called_fn->getName()<<endl;
-            continue;
-        }
-        //Find Function obj of v.sym in v.mod
-        vector<Function*> sym_funcs;
-        int sym_found=0;
-        for(auto f : CIter::functions(v.mod))
-        {
-            if(f->getName() == v.sym)
-            {
-                sym_found=1;
-                sym_funcs.push_back(f);
-                break;
-            }
-        }
-        if(sym_found == 0)
-        {
-            for(auto region : CIter::regions(v.mod))
-            {
-                for(auto ds : CIter::children(region))
-                {
-                    for(auto gl : ds->getGlobalVariables())
-                    {
-                        if(gl->getName() == v.sym)
-                        {
-                            auto st = gl->getAddress();
-                            auto en = gl->getAddress() + gl->getSize();
-                            cout<<"Global variable at address "<<std::hex<<st<<" and  "<<en<<endl;
-                            for(auto dv : CIter::children(ds))
-                            {
-                                if(dv->getAddress() >= st && dv->getAddress() < en)
-                                {
-                                    auto dvLink = dv->getDest();
-                                    if(dvLink)
-                                    {
-                                        auto dvTarget = dvLink->getTarget();
-                                        if(dvTarget)
-                                        {
-                                            auto dvTargetAddr = dvLink->getTargetAddress();
-                                            if(Function* global_fun = dynamic_cast<Function*>(dvTarget))
-                                            {
-                                                cout<<"Link to function "<<global_fun->getName()<<endl; 
-                                                sym_funcs.push_back(global_fun);
-                                                sym_found=1;
-                                            }
-                                            else if(auto plt = dynamic_cast<PLTTrampoline *>(dvTarget))
-                                            {
-                                                if(auto plt_target = dynamic_cast<Function *>(plt->getTarget()))
-                                                {
-                                                    cout<<"Link to PLT "<<plt_target->getName()<<endl;
-                                                    sym_funcs.push_back(plt_target);
-                                                    sym_found=1;
-                                                }
-                                            }
-                                            else if(DataSection* global_data = dynamic_cast<DataSection*>(dvTarget))
-                                            {
-                                                cout<<"Refers to "<<dvTargetAddr<<" DS "<<global_data->getName()<<endl;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if(sym_found == 0)
-        {
-            cout<<"No sym "<<v.sym<<" found in "<<v.lib<<endl;
-            continue;
-        }        
-        for(auto sym_func : sym_funcs)
-        {
-            auto called_node = ip_callgraph.getNode(sym_func);
-            if(called_node == NULL)
-            {
-                cout<<"No node with "<<sym_func->getName()<<endl;
-                continue;
-            }
-            cout<<"Adding AT function "<<v.sym<<" "<<v.lib<<endl;
-            ip_callgraph.addATFunction((v.called_addr)->getAddress(), v.called_fn, sym_func);
-            auto res = ip_callgraph.forwardDataFlow(v.called_fn, v.called_addr, sym_func);               
-            if(!res)        //Cannot be filtered
-            {
-                ip_callgraph.addtoGlobalATList(sym_func);
-                auto sym_node = ip_callgraph.getNode(sym_func);
-                if(sym_node != NULL)
-                    moreAT.push_back(sym_node);
-            }
-            cout<<"Done adding AT function"<<endl;
-        }
-
-        //node->insertCallTarget((v.used_addr)->getAddress(), false, called_node);
-    }
-
-    if(moreAT.size() > 0)
-    {
-        cout<<"Updating"<<endl;
-	
-	for (auto& f : ip_callgraph.nodeMap)  // auto& to avoid copying
-	{
-	    auto ipnode = f.second;
-	    auto indirect_children = ipnode->getIndirectChildren();  // reference to map
-
-	    for (auto& ind : indirect_children)  // auto& to modify via updateIndirectChildren
-    	    {
-        	auto addr = ind.first;
-	        auto& node_vec_ptr = ind.second;     // shared_ptr<const vector<IPCallGraphNode*>>
-        	auto& node_vec = *node_vec_ptr;      // dereference to get vector
-
-	        // Create a new vector with existing nodes + moreAT
-        	std::set<IPCallGraphNode*> merged(node_vec.begin(), node_vec.end());
-	        merged.insert(moreAT.begin(), moreAT.end());
-
-        	// Update the indirect children using ChildListManager
-	        ipnode->updateIndirectChildren(addr, merged);
-    	    }
-	}
-   }
-
-    //ip_callgraph.printCallGraph();
-    cout<<"Finding direct system calls"<<endl;
-    findDirectSyscalls();
-    cout<<"Finding derived system calls"<<endl;
-    findDerivedSyscalls(start_func);
-    cout<<"Done"<<endl;
-    for(auto f : ip_callgraph.nodeMap)
-        {
-            getSyscallInfo(f.first);
-        }    
 }
 
 int Syspart::getNoReturnFnCount()
