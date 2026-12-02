@@ -34,7 +34,7 @@ Operates directly on the compact JSON emitted by `syspart callgraph` (or `--save
 | `path` | Reachability check and shortest call path between `--from` and `--to`. | `--from`, `--to`, `--direct-only` |
 | `module-syscalls` | Direct syscalls of a specific module (within the callgraph). | `--module <name>` |
 | `partition-size` | Total instruction count across `--func` and all transitively reachable functions. | `--func <name>`, `--direct-only` |
-| `functions` | List functions in the callgraph, optionally filtered by `--module` or `--at-only`. | `--module`, `--at-only` |
+| `functions` | List functions in the callgraph, optionally filtered by reachability (`--reachable`/`--from`), `--module`, or `--at-only`. | `--reachable`, `--from`/`--entry`, `--from-file`/`--entry-file`, `--direct-only`, `--module`, `--at-only` |
 
 ---
 

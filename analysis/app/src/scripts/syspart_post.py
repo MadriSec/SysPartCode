@@ -633,9 +633,15 @@ def cmd_functions(args):
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
 
+    reach_set = None
+    if args.reachable or args.from_fn or args.from_file or args.direct_only:
+        start_ids = resolve_start_ids(cg, args.from_fn, args.from_file, False)
+        reach_set, _, _ = cg.bfs_reachable(start_ids, direct_only=args.direct_only)
+
     selected = [
         f for f in cg.funcs
-        if (mod_filter is None or f["module"] == mod_filter)
+        if (reach_set is None or f["id"] in reach_set)
+        and (mod_filter is None or f["module"] == mod_filter)
         and (not args.at_only or f.get("is_at", False))
     ]
 
@@ -732,8 +738,12 @@ def build_parser():
     p_ps.set_defaults(handler=cmd_partition_size)
 
     # functions
-    p_fn = sub.add_parser("functions", help="List functions (optionally filtered by module or AT status)")
+    p_fn = sub.add_parser("functions", help="List functions (optionally filtered by reachability, module, or AT status)")
     p_fn.add_argument("callgraph", help="Callgraph JSON file (or '-' for stdin)")
+    p_fn.add_argument("--reachable", action="store_true", help="Only list functions reachable from the callgraph roots (or --from)")
+    p_fn.add_argument("--from", "--entry", dest="from_fn", action="append", help="Only list functions reachable from start function (repeatable)")
+    p_fn.add_argument("--from-file", "--entry-file", dest="from_file", help="File containing start functions (one per line)")
+    p_fn.add_argument("--direct-only", action="store_true", help="Traverse only DIRECT edges (implies --reachable)")
     p_fn.add_argument("--module", help="Filter by module name or unique substring")
     p_fn.add_argument("--at-only", action="store_true", help="Only list address-taken functions")
     add_common_out(p_fn)
