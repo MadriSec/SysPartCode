@@ -25,6 +25,34 @@ using namespace std::chrono;
 #include <climits> //For INT_MIN
 #include <limits>
 
+namespace {
+
+void writeJsonString(std::ostream& out, const std::string& value) {
+    constexpr char digits[] = "0123456789abcdef";
+    out << '"';
+    for (unsigned char ch : value) {
+        switch (ch) {
+        case '"': out << "\\\""; break;
+        case '\\': out << "\\\\"; break;
+        default:
+            if (ch < 0x20) {
+                out << "\\u00" << digits[ch >> 4] << digits[ch & 0x0f];
+            } else {
+                out << static_cast<char>(ch);
+            }
+        }
+    }
+    out << '"';
+}
+
+std::string hexAddress(address_t address) {
+    std::ostringstream out;
+    out << std::hex << address;
+    return out.str();
+}
+
+}
+
 #undef DEBUG_GROUP
 #define DEBUG_GROUP ipcallgraph
 #define D_ipcallgraph 20
@@ -737,6 +765,115 @@ void IPCallGraph::printCallGraphWithCallsites() {
     auto stop = high_resolution_clock::now();
     auto duration = duration_cast < seconds > (stop - start);
     std::cerr << "Print call graph edges: " << std::dec << duration.count() << " seconds" << endl;
+}
+
+void IPCallGraph::printCallGraphAsJson(std::ostream& out) {
+    using TargetList = std::vector<IPCallGraphNode*>;
+    std::vector<IPCallGraphNode*> functions;
+    std::unordered_map<IPCallGraphNode*, size_t> functionIds;
+    std::unordered_set<const TargetList*> seenLists;
+    std::unordered_map<const TargetList*, size_t> indirectUses;
+
+    auto addFunction = [&](IPCallGraphNode* node) {
+        if (functionIds.emplace(node, functions.size() + 1).second) {
+            functions.push_back(node);
+        }
+    };
+    auto addList = [&](const IPCallGraphNode::ChildListPtr& list) {
+        if (seenLists.insert(list.get()).second) {
+            for (auto* target : *list) {
+                addFunction(target);
+            }
+        }
+    };
+
+    for (const auto& entry : nodeMap) {
+        auto* caller = entry.second;
+        addFunction(caller);
+        for (const auto& site : caller->getDirectChildrenRef()) {
+            addList(site.second);
+        }
+        for (const auto& site : caller->getIndirectChildrenRef()) {
+            addList(site.second);
+            ++indirectUses[site.second.get()];
+        }
+    }
+
+    std::vector<const TargetList*> groups;
+    std::unordered_map<const TargetList*, size_t> groupIds;
+    for (const auto& entry : nodeMap) {
+        for (const auto& site : entry.second->getIndirectChildrenRef()) {
+            auto* list = site.second.get();
+            if (list->size() > 1 && indirectUses.at(list) > 1 &&
+                groupIds.emplace(list, groups.size() + 1).second) {
+                groups.push_back(list);
+            }
+        }
+    }
+
+    auto writeFunctionId = [&](IPCallGraphNode* node) {
+        out << "\"func_" << functionIds.at(node) << '"';
+    };
+    out << "{\n  \"functions\": [";
+    for (size_t i = 0; i < functions.size(); ++i) {
+        auto* function = functions[i]->getFunction();
+        if (i) out << ',';
+        out << "\n    {\"id\":";
+        writeFunctionId(functions[i]);
+        out << ",\"name\":";
+        writeJsonString(out, function->getName());
+        out << ",\"module\":";
+        writeJsonString(out, function->getParent()->getParent()->getName());
+        out << ",\"addr\":";
+        writeJsonString(out, hexAddress(function->getAddress()));
+        out << '}';
+    }
+    out << "\n  ],\n  \"callee_groups\": {";
+    for (size_t i = 0; i < groups.size(); ++i) {
+        if (i) out << ',';
+        out << "\n    \"group_" << i + 1 << "\": [";
+        for (size_t j = 0; j < groups[i]->size(); ++j) {
+            if (j) out << ',';
+            writeFunctionId((*groups[i])[j]);
+        }
+        out << ']';
+    }
+    out << "\n  },\n  \"call_graph\": [";
+
+    bool firstEdge = true;
+    auto writeEdge = [&](IPCallGraphNode* caller, address_t callsite,
+                         const char* type, bool isGroup, size_t targetId) {
+        if (!firstEdge) out << ',';
+        firstEdge = false;
+        out << "\n    {\"caller_id\":";
+        writeFunctionId(caller);
+        out << ",\"callee_type\":\"" << (isGroup ? "group" : "individual") << '"';
+        out << (isGroup ? ",\"callee_ref\":\"group_" : ",\"callee_id\":\"func_")
+            << targetId << '"';
+        out << ",\"edge_type\":\"" << type << "\",\"callsite\":";
+        writeJsonString(out, hexAddress(callsite));
+        out << '}';
+    };
+    for (const auto& entry : nodeMap) {
+        auto* caller = entry.second;
+        for (const auto& site : caller->getDirectChildrenRef()) {
+            for (auto* target : *site.second) {
+                writeEdge(caller, site.first, "DIRECT", false, functionIds.at(target));
+            }
+        }
+        for (const auto& site : caller->getIndirectChildrenRef()) {
+            const char* type = caller->isIcallResolved(site.first) ? "INDIRECT_RESOLVED" : "INDIRECT";
+            auto found = groupIds.find(site.second.get());
+            if (found != groupIds.end()) {
+                writeEdge(caller, site.first, type, true, found->second);
+            } else {
+                for (auto* target : *site.second) {
+                    writeEdge(caller, site.first, type, false, functionIds.at(target));
+                }
+            }
+        }
+    }
+    out << "\n  ]\n}\n";
 }
 
 void IPCallGraph::pruneIndirectEdges(IPCallGraphNode * node) {

@@ -38,6 +38,7 @@ Parses flags with GNU `argp`, initializes `EgalitoInterface` with shared library
 | `-s` | `STARTFN` | Root function specification (required). Prefix `0x` -> parsed as hex address; prefix `/` -> treated as **absolute path** to a start-function file (used by modes 23 & 27); otherwise treated as a function name. |
 | `-i` | *(none)* | Enables indirect-call refinement: forward dataflow AT pruning + iterative backward VFA indirect-call target resolution. |
 | `-g` | *(none)* | Direct-edges-only FCG (`generateDirectCallGraph()` instead of `generate()`). |
+| `--fcg-json` | *(none)* | Print mode 23 as compact JSON; mode 23 text remains the default. |
 | `-t` | `PATH` | Enables TypeArmor indirect-call target filtering using parsed output from `parse_typearmor.sh`. |
 | `-l` | *(none)* | Enables Egalito verbose logging. |
 | `-a` | `MODE[,ARG...]` | Selects the analysis mode (required). |
@@ -68,7 +69,7 @@ Parses flags with GNU `argp`, initializes `EgalitoInterface` with shared library
 | `20` | *(none)* | `printFunctions` | Lists all functions across all modules: `name hex_addr module`. |
 | `21` | *(none)* | `printDlArgs("dlopen@")` | Intended to print `dlopen` args. **Bug:** See Known Gotchas below; use mode `6` via `run_dlanalysis.sh` instead. |
 | `22` | *(none)* | `printDlArgs("dlsym@")` | Intended to print `dlsym` args. **Bug:** See Known Gotchas below; use mode `6` via `run_dlanalysis.sh` instead. |
-| `23` | *(uses `-s /file`)* | `run15(..., 1)` | Builds FCG from all start functions listed in `-s /abs/path` and prints edges with callsites. |
+| `23` | *(uses `-s /file`)* | `run15(..., 1)` | Builds FCG from all start functions listed in `-s /abs/path` and prints edges with callsites, or compact JSON with `--fcg-json`. |
 | `24` | *(none)* | `printDirectSyscalls` | Scans every function in every module with Egalito's `FindSyscalls` and prints `func hex_addr module syscall_name syscall_num`. |
 | `25` | *(none)* | `printAllFunctions` | Same output format as mode `20` (`name hex_addr module`). |
 | `26` | `func_name_or_0xaddr` | `printDisass` | Dumps Egalito disassembly (`ChunkDumper`) of the specified function. |
@@ -128,6 +129,12 @@ Each line has 8 whitespace-separated fields:
 <EDGE_TYPE> <caller_module> <callsite_hex> <caller_fn> <callee_hex_addr> <callee_fn> <callee_module> <caller_hex_addr>
 ```
 Where `<EDGE_TYPE>` is `DIRECT`, `INDIRECT`, or `INDIRECT_RESOLVED`.
+
+`-a 23 --fcg-json` writes the existing `functions` / `callee_groups` / `call_graph`
+JSON schema to stdout. Functions have distinct IDs even when names match. An
+indirect target list shared by multiple callsites is written once in
+`callee_groups`; each site keeps its own edge type and group reference. Expand
+the group references to recover the same callsite-target edges as text mode.
 
 *(Note: `writeCallgraphToBinaryFile()` / `buildCallgraphFromBinaryFile()` implement a compact `callgraph.bin` binary format, currently commented out in `run15`/`run16`.)*
 

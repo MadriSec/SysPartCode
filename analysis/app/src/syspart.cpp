@@ -1717,7 +1717,7 @@ void Syspart::run16(bool direct, bool icanalysisFlag, bool typearmorFlag, int op
 
 
 /**** PRINT CALLGRAPH ********/
-void Syspart::run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int option)
+void Syspart::run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int option, bool jsonOutput)
 { 
     std::ifstream inputFile(startFuncFile);
 
@@ -1756,7 +1756,10 @@ void Syspart::run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int op
 
     if(option == 1)		//Print callgraph
     {
-	    ip_callgraph.printCallGraphWithCallsites();
+	    if(jsonOutput)
+	        ip_callgraph.printCallGraphAsJson(std::cout);
+	    else
+	        ip_callgraph.printCallGraphWithCallsites();
     	    //ip_callgraph.writeCallgraphToBinaryFile();
             //ip_callgraph.buildCallgraphFromBinaryFile("callgraph.bin");
     }

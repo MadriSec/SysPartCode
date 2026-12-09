@@ -26,10 +26,12 @@ string typearmorPath;
 bool icanalysisFlag = false;
 bool log_flag = false;
 bool direct_flag = false;
+bool fcg_json = false;
 int option;
 string option_args;
 bool option_flag = false;
 bool allFlag = false;
+constexpr int fcg_json_option = 1001;
 
 static int parse_opt (int key, char *arg, struct argp_state *state) 
 { 
@@ -74,6 +76,8 @@ static int parse_opt (int key, char *arg, struct argp_state *state)
         case 'g': direct_flag = true;
                   
                   break;
+        case fcg_json_option: fcg_json = true;
+                  break;
         case 'a' : option_flag = true;
         		   option_args = arg;
                    auto found = option_args.find(',');
@@ -101,6 +105,7 @@ int main(int argc, char *argv[])
          {0, 'i', 0, 0, "To enable indirect call target analysis"},
          {0, 'l', 0, 0, "To enable logging"},
          {0, 'g', 0, 0, "To construct FCG with only direct edges. By default indirect edges are considered"},
+         {"fcg-json", fcg_json_option, 0, 0, "Print mode 23 callgraph as compact JSON"},
          {0, 'a', "ANALYSIS", 0, "The type of analysis to be performed. Pass the number corresponding to each analysis followed by a comma separated argument list. \n \
       1. Prints the callgraph (no args) \n \
       2. Print system calls filtered, given the address at which to partition and function containing the partition point (args : partition_point_address, func_name) \n \
@@ -148,6 +153,11 @@ int main(int argc, char *argv[])
     if (!option_flag)
     {
         cout << "Analysis option should be provided" << endl;
+        return -1;
+    }
+    if (fcg_json && option != 23)
+    {
+        std::cerr << "--fcg-json requires -a 23" << endl;
         return -1;
     }
     Syspart sp;
@@ -519,7 +529,7 @@ int main(int argc, char *argv[])
 	    }
 	case 23 : 
 	    {
-            	sp.run15(direct_flag, icanalysisFlag, typearmorFlag, 1); //for callgraph
+		sp.run15(direct_flag, icanalysisFlag, typearmorFlag, 1, fcg_json); //for callgraph
                 break;
             }
 	case 24 : 

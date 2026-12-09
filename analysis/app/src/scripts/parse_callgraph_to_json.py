@@ -1,6 +1,53 @@
 import sys
 import json
+import argparse
 from collections import defaultdict
+
+def write_compact_callgraph(output_filepath, input_stream):
+    data = json.load(input_stream)
+    if not isinstance(data, dict):
+        raise ValueError("call graph must be an object")
+    functions = data.get("functions")
+    groups = data.get("callee_groups")
+    edges = data.get("call_graph")
+    if not isinstance(functions, list) or not isinstance(groups, dict) or not isinstance(edges, list):
+        raise ValueError("call graph needs functions, callee_groups, and call_graph")
+
+    function_ids = set()
+    for function in functions:
+        if not isinstance(function, dict) or any(
+            not isinstance(function.get(field), str) for field in ("id", "name", "module", "addr")
+        ):
+            raise ValueError("invalid function")
+        if function["id"] in function_ids:
+            raise ValueError(f"duplicate function ID: {function['id']}")
+        function_ids.add(function["id"])
+
+    for group_id, targets in groups.items():
+        if not isinstance(group_id, str) or not isinstance(targets, list) or any(
+            target not in function_ids for target in targets
+        ):
+            raise ValueError(f"invalid callee group: {group_id}")
+
+    for edge in edges:
+        if not isinstance(edge, dict) or edge.get("caller_id") not in function_ids:
+            raise ValueError("invalid call graph caller")
+        if edge.get("edge_type") not in ("DIRECT", "INDIRECT", "INDIRECT_RESOLVED"):
+            raise ValueError("invalid call graph edge type")
+        if not isinstance(edge.get("callsite"), str):
+            raise ValueError("invalid call graph callsite")
+        if edge.get("callee_type") == "group":
+            if edge.get("callee_ref") not in groups:
+                raise ValueError(f"undefined group: {edge.get('callee_ref')}")
+        elif edge.get("callee_type") == "individual":
+            if edge.get("callee_id") not in function_ids:
+                raise ValueError(f"undefined callee: {edge.get('callee_id')}")
+        else:
+            raise ValueError("invalid callee type")
+
+    with open(output_filepath, "w") as output:
+        json.dump(data, output)
+        output.write("\n")
 
 def stream_callgraph_to_json_per_callsite(output_filepath, input_stream, min_group_occurrences=2):
     """
@@ -128,16 +175,24 @@ def stream_callgraph_to_json_per_callsite(output_filepath, input_stream, min_gro
 
 # --- Main ---
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        print(f"Usage: {sys.argv[0]} <input_file_or_dash> <output_json>", file=sys.stderr)
-        sys.exit(1)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--json-input", action="store_true", help="validate already compact JSON")
+    parser.add_argument("input", help="input file or - for stdin")
+    parser.add_argument("output", help="output JSON file")
+    args = parser.parse_args()
 
-    input_arg = sys.argv[1]
-    output_file = sys.argv[2]
+    def convert(source):
+        if args.json_input:
+            try:
+                write_compact_callgraph(args.output, source)
+            except (ValueError, TypeError, json.JSONDecodeError) as error:
+                parser.error(str(error))
+        else:
+            stream_callgraph_to_json_per_callsite(args.output, source)
 
-    if input_arg == "-":
-        stream_callgraph_to_json_per_callsite(output_file, sys.stdin)
+    if args.input == "-":
+        convert(sys.stdin)
     else:
-        with open(input_arg, 'r') as f:
-            stream_callgraph_to_json_per_callsite(output_file, f)
+        with open(args.input, "r") as source:
+            convert(source)
 

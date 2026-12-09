@@ -12,6 +12,7 @@ This directory contains shell and Python scripts that wrap `./syspart` for scala
 | `compute_syscalls_updated.sh` | Bash | Fast single-invocation C++ pipeline using `syspart -a 27` (`findDerived4`). |
 | `compute_syscalls_allfuncs.sh` | Bash | Computes syscalls reachable from **all** functions in the binary and its libraries (`syspart -a 28`). |
 | `parse_callgraph_to_json.py` | Python 3 | Streaming compressor converting raw `syspart` callgraph lines into deduplicated JSON with `callee_groups`. |
+| `compare_fcg.py` | Python 3 | Compare an existing mode-23 text FCG with a compact JSON FCG, including repeated edges. |
 | `getsyscalls.py` | Python 3 | BFS reachability over `callgraph.json` + direct syscalls, with optional shortest-path logging. |
 | `parse_pinout.sh` | Bash | Post-processes per-thread Pin output files to extract the dominant serving loop and concurrency model. |
 | `parse_typearmor.sh` | Bash | Converts TypeArmor `binfo.*` output files into a single `typearmor_parsed.txt` consumed by `syspart -t`. |
@@ -59,6 +60,7 @@ Runs `./syspart -p $APP -s all -i -a 28 > $OUT/syscalls.txt`.
 #### `parse_callgraph_to_json.py`
 ```bash
 python3 src/scripts/parse_callgraph_to_json.py <input_file_or_-> <output.json>
+python3 src/scripts/parse_callgraph_to_json.py --json-input <input_file_or_-> <output.json>
 ```
 Reads 8-column `syspart` callgraph lines (`EDGE_TYPE caller_mod callsite caller_fn callee_addr callee_fn callee_mod caller_addr`) and writes a compact JSON schema:
 ```json
@@ -77,6 +79,13 @@ Reads 8-column `syspart` callgraph lines (`EDGE_TYPE caller_mod callsite caller_
 ```
 Any `(caller_fn, callsite)` callee set with `len > 1` appearing `>= 2` times (`min_group_occurrences=2`) is factored into `callee_groups`, massively shrinking output for large binaries with many unresolved indirect callsites.
 - **Caveat:** Functions are keyed solely by `fn` name (`func_to_id[fn]`), so two distinct static functions sharing a name across modules will share one ID.
+- `--json-input` validates Syspart's native `-a 23 --fcg-json` output and writes it without expanding group references. The default text conversion is unchanged.
+
+#### `compare_fcg.py`
+```bash
+python3 src/scripts/compare_fcg.py <legacy.fcg> <compact.json>
+```
+Checks the complete edge multiset using the caller's module, name and address, callsite, edge type, and callee's module, name and address. The text file is read one callsite at a time; shared JSON callee groups remain shared in memory. The compact JSON is loaded in memory. This relies on Syspart's mode-23 text printer emitting each callsite's rows contiguously. A mismatch or malformed text row exits nonzero and prints the first difference.
 
 #### `getsyscalls.py`
 ```bash

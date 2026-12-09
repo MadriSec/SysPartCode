@@ -482,6 +482,7 @@ class IPCallGraph
 	void printCallGraph();
 	void printCallGraphofApplication();
 	void printCallGraphWithCallsites();
+	void printCallGraphAsJson(std::ostream& out);
 	void printIndirectEdges();
 	void printDirectEdges();
 	bool forwardDataFlow(Function* f, Instruction* instr, Function* atfunc, int analysisType=0);

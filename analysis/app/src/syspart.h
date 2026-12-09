@@ -126,7 +126,7 @@ class Syspart
 		void printFunctions();
 		void printDlArgs(string dlname);
 		void printDirectSyscalls();
-		void run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int option);
+		void run15(bool direct, bool icanalysisFlag, bool typearmorFlag, int option, bool jsonOutput=false);
 		void printDisass(string fname);
 		void run16(bool direct, bool icanalysisFlag, bool typearmorFlag, int option);
 };
