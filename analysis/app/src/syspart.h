@@ -31,7 +31,6 @@ class Syspart
 		set<Function*> partitionFns;
 		map<IPCallGraphNode*, SysNode*> syscall_mapping;	//IPCallGraphNode to SysNode mapping (IPCallGraph)
 		IPCallGraph ip_callgraph;						//Object of IPCallGraph
-		vector<Function*> finiFuncs;
 		std::map<int, string> system_calls;
 		Program *program=NULL;
 		ConductorSetup *setup;

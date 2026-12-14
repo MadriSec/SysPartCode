@@ -156,7 +156,11 @@ void IPCallGraph::setRoot(Function * func) {
 
 }
 
-vector < Function * > IPCallGraph::getFiniFuncs() {
+const vector < Function * >& IPCallGraph::getInitFuncs() const {
+    return initFuncs;
+}
+
+const vector < Function * >& IPCallGraph::getFiniFuncs() const {
     return finiFuncs;
 }
 
@@ -213,6 +217,9 @@ void IPCallGraph::addIndirectSource(address_t addr, Function * func) {
 }
 
 void IPCallGraph::findData() {
+    initFuncs.clear();
+    finiFuncs.clear();
+
     for (auto module: CIter::children(this -> program)) {
         LOG(20, "\n Module : " << module -> getName() << " " << std::hex << module -> getBaseAddress() << endl);
         for (auto region: CIter::regions(module)) {
@@ -234,11 +241,11 @@ void IPCallGraph::findData() {
                                 LOG(20, "FINI Function " << target -> getName() << " found in " << dataSection -> getName());
                                 addFunctionRoot(target);
                                 finiFuncs.push_back(target);
-
                             }
                             if (dataSection -> getName() == ".preinit_array" || dataSection -> getName() == ".init_array" || dataSection -> getName() == ".ctors") {
                                 LOG(20, "INIT Function " << target -> getName() << " found in " << dataSection -> getName());
                                 addFunctionRoot(target);
+                                initFuncs.push_back(target);
                             }
                         }
                     }
@@ -248,6 +255,7 @@ void IPCallGraph::findData() {
         auto init = CIter::named(module -> getFunctionList()) -> find("_init");
         if (init) {
             addFunctionRoot(init);
+            initFuncs.push_back(init);
         }
         auto fini = CIter::named(module -> getFunctionList()) -> find("_fini");
         if (fini) {

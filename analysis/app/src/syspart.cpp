@@ -1,7 +1,8 @@
+#include <cstdint>
 #include<queue>
 #include<climits> //For INT_MIN
-#include <chrono> 
-using namespace std::chrono; 
+#include <chrono>
+using namespace std::chrono;
 
 
 #include <unistd.h>
@@ -261,7 +262,7 @@ Function* Syspart::resolveDlPresetFunction(const std::string& baseName)
 /*********************************
 
 	SYSTEM CALL RELATED METHODS
-	
+
 **********************************/
 
 void Syspart::populateDefaultSyscalls()
@@ -287,22 +288,22 @@ bool Syspart::populateFromHeaders()
 		return true;
 	};
 
-	auto processLine = [&](const std::string& line) 
+	auto processLine = [&](const std::string& line)
 	{
         	std::stringstream ss(line);
 	        std::string first, second, third;
 
-	        if (ss >> first >> second >> third) 
+	        if (ss >> first >> second >> third)
 		{
 	            const std::string syscallPrefix = "__NR_";
 
-        	    if (first == "#define" && second.rfind(syscallPrefix, 0) == 0 && isNumber(third)) 
+        	    if (first == "#define" && second.rfind(syscallPrefix, 0) == 0 && isNumber(third))
 		    {
 	                std::string syscallName = second.substr(syscallPrefix.length());
         	        system_calls[std::stoi(third)] = syscallName;
             	    }
         	}
-    	}; 
+    	};
 
 
 	//First read /usr/include/asm-generic/unistd.h
@@ -315,7 +316,7 @@ bool Syspart::populateFromHeaders()
 			processLine(currentLine);
 		}
 	}
-	//Read /usr/include/x86_64-linux-gnu/asm/unistd_64.h		
+	//Read /usr/include/x86_64-linux-gnu/asm/unistd_64.h
 	std::ifstream inputFile2("/usr/include/x86_64-linux-gnu/asm/unistd_64.h");
 	if(inputFile2.is_open())
 	{
@@ -521,7 +522,7 @@ void Syspart::findDerived4()
 set<int> Syspart::getSyscallsofFini()
 {
     set<int> fini_syscalls;
-    for(auto f : finiFuncs)
+    for(auto* f : ip_callgraph.getFiniFuncs())
     {
         auto node = getSysNode(f);
         if(node == NULL)
@@ -700,7 +701,7 @@ set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
         block_stack.push(dest_bl);
     }
     vector<Block*> visited;
-    
+
     while(!block_stack.empty())
     {
         Block* bl = block_stack.top();
@@ -771,9 +772,9 @@ set<int> Syspart::findSyscallsAccessible(address_t addr, Function* f)
 
 Function* Syspart::findRegDef(UDState* state, int reg, address_t &thread_func_addr)
 {
-    for(auto& s : state->getRegRef(reg)) 
+    for(auto& s : state->getRegRef(reg))
     {
-        if(auto def = s->getRegDef(reg)) 
+        if(auto def = s->getRegDef(reg))
         {
             //R0:  0 nodeType=5
             typedef TreePatternCapture<TreePatternTerminal<TreeNodeConstant>>ConstantValue;
@@ -791,20 +792,20 @@ Function* Syspart::findRegDef(UDState* state, int reg, address_t &thread_func_ad
                 >>> RIPDerefValue;
             TreeCapture cap;
             auto state_instr = s->getInstruction();
-            //cout<<"RDX defined in " << std::hex << state_instr->getAddress() <<endl;  
-            
+            //cout<<"RDX defined in " << std::hex << state_instr->getAddress() <<endl;
+
             if(auto li = dynamic_cast<LinkedInstruction *>(state_instr->getSemantic()))
-            {               
+            {
                 auto link = li->getLink();
                 auto target = link->getTarget();
-                if(auto func_target = dynamic_cast<Function *> (target))    
+                if(auto func_target = dynamic_cast<Function *> (target))
                 {
                     //cout<<"Found Thread start function : "<<func_target->getName()<<endl;
                     thread_func_addr = func_target->getAddress();
                     return func_target;
                 }
             }
-                                   
+
             if(ConstantValue::matches(def, cap)) {
                     auto const_val = dynamic_cast<TreeNodeConstant *>(cap.get(0))->getValue();
                     //cout<<"\nConstant value encountered"<<const_val<<endl;
@@ -815,17 +816,17 @@ Function* Syspart::findRegDef(UDState* state, int reg, address_t &thread_func_ad
                 auto reg1 = dynamic_cast<TreeNodePhysicalRegister *>(cap.get(0))->getRegister();
                 return(findRegDef(s, reg1,thread_func_addr));
             }
-            else if(RIPValue::matches(def, cap)) {             
+            else if(RIPValue::matches(def, cap)) {
                 auto ripTree = dynamic_cast<TreeNodeRegisterRIP *>(cap.get(0));
                 auto dispTree = dynamic_cast<TreeNodeConstant *>(cap.get(1));
                 address_t addr = dispTree->getValue() + ripTree->getValue();
                 thread_func_addr = addr;
                 return NULL;
             }
-            else if(RIPDerefValue::matches(def, cap)) 
+            else if(RIPDerefValue::matches(def, cap))
             {
                 TreeCapture cap1;
-                if(RIPValue::matches(cap.get(0), cap1)) 
+                if(RIPValue::matches(cap.get(0), cap1))
                 {
                     auto ripTree = dynamic_cast<TreeNodeRegisterRIP *>(cap1.get(0));
                     auto dispTree = dynamic_cast<TreeNodeConstant *>(cap1.get(1));
@@ -834,8 +835,8 @@ Function* Syspart::findRegDef(UDState* state, int reg, address_t &thread_func_ad
                     return NULL;
                 }
             }
-            
-        
+
+
 }    }
     return NULL;
 }
@@ -918,7 +919,7 @@ set<Function*> Syspart::getThreadStartFunction()
             {
                 auto t_name = ch->getFunction()->getName();
                 if(t_name.find("pthread_create") != string::npos)
-                {   
+                {
                     //cout<<"\nIndirect at "<<std::hex<<addr<<endl;
                     address_t thread_func_addr;
                     found = find_thread_function(f, addr,thread_func_addr);
@@ -1401,7 +1402,14 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
         }
     }
 
-    finiFuncs = ip_callgraph.getFiniFuncs();
+    if(cfg.rootMode != RootMode::Module)
+    {
+        const auto& initFuncs = ip_callgraph.getInitFuncs();
+        const auto& finiFuncs = ip_callgraph.getFiniFuncs();
+        resolvedRoots.insert(resolvedRoots.end(), initFuncs.begin(), initFuncs.end());
+        resolvedRoots.insert(resolvedRoots.end(), finiFuncs.begin(), finiFuncs.end());
+    }
+
     return true;
 }
 
@@ -2292,7 +2300,7 @@ int Syspart::runPartition(const syspart_cli::AnalysisConfig& cfg)
     const auto& allATListPtr = ip_callgraph.getAllATListPtr();
     bool partAllATExpanded = false;
     std::stack<Function*> partFnsStack;
-    for(auto* f : finiFuncs) partFnsStack.push(f);
+    for(auto* f : ip_callgraph.getFiniFuncs()) partFnsStack.push(f);
     for(auto* f : partitionFns) partFnsStack.push(f);
     std::unordered_set<Function*> visitedPartitionFns;
     while(!partFnsStack.empty())
@@ -2433,4 +2441,3 @@ int Syspart::runPartition(const syspart_cli::AnalysisConfig& cfg)
     out << "}\n";
     return primary.finish() ? 0 : 1;
 }
-

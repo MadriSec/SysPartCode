@@ -182,6 +182,7 @@ class IPCallGraph
 
 	bool icanalysisFlag = false;
 	Program* program = NULL;
+	vector<Function*> initFuncs;
 	vector<Function*> finiFuncs;
 
 	NSSFuncsPass nss;
@@ -279,7 +280,8 @@ class IPCallGraph
 		return f_iter->second;
 	}
 	void setRoot(Function* func);
-	vector<Function*> getFiniFuncs();
+	const vector<Function*>& getInitFuncs() const;
+	const vector<Function*>& getFiniFuncs() const;
 
 	void setProgram(Program* program)
 	{
