@@ -1338,10 +1338,9 @@ bool Syspart::buildCallGraph(const syspart_cli::AnalysisConfig& cfg, std::vector
     }
 
     ip_callgraph.setProgram(program);
-    ip_callgraph.setRoot(resolvedRoots[0]);
-    for(size_t i = 1; i < resolvedRoots.size(); ++i)
+    for(auto* rf : resolvedRoots)
     {
-        ip_callgraph.addFunctionRoot(resolvedRoots[i]);
+        ip_callgraph.addFunctionRoot(rf);
     }
 
     for(const auto& rec : dlsymRecords)

@@ -279,7 +279,6 @@ class IPCallGraph
 		}
 		return f_iter->second;
 	}
-	void setRoot(Function* func);
 	const vector<Function*>& getInitFuncs() const;
 	const vector<Function*>& getFiniFuncs() const;
 

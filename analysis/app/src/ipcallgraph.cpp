@@ -145,17 +145,6 @@ void IPCallGraph::expandGlobalATList(const std::vector<Function*>& extraATFuncs)
     }
 }
 
-void IPCallGraph::setRoot(Function * func) {
-    functionRoots.push_back(func);
-    functionRootSet.insert(func);
-    auto start_iter = nodeMap.find(func);
-    if (start_iter == nodeMap.end()) {
-        IPCallGraphNode * start_node = new IPCallGraphNode(func, listManager);
-        nodeMap[func] = start_node;
-    }
-
-}
-
 const vector < Function * >& IPCallGraph::getInitFuncs() const {
     return initFuncs;
 }
