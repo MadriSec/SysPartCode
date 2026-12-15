@@ -5,6 +5,7 @@
 using namespace std::chrono;
 
 
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #include "syspart.h"
@@ -388,6 +389,17 @@ void Syspart::findDirectSyscalls()
                 if(value < bs.size())
                 {
                     bs[value]=1;
+                }
+                if(value == SYS_rt_sigaction)
+                {
+                    // Installing a signal handler via rt_sigaction makes kernel-invoked
+                    // rt_sigreturn reachable through libc's __restore_rt trampoline.
+                    s->syscallMap[kv.first].insert(SYS_rt_sigreturn);
+                    (s->direct_syscalls).insert(SYS_rt_sigreturn);
+                    if(SYS_rt_sigreturn < bs.size())
+                    {
+                        bs[SYS_rt_sigreturn] = 1;
+                    }
                 }
             }
         }
@@ -2355,6 +2367,13 @@ int Syspart::runPartition(const syspart_cli::AnalysisConfig& cfg)
             auto rs = getSyscalls(rootSys);
             startSyscalls.insert(rs.begin(), rs.end());
         }
+    }
+
+    // Signal handlers installed before the serving loop can still be delivered
+    // during the serving loop and return via kernel-invoked rt_sigreturn.
+    if(startSyscalls.count(SYS_rt_sigaction) != 0)
+    {
+        totSyscalls.insert(SYS_rt_sigreturn);
     }
 
     std::set<int> filteredSyscalls;
