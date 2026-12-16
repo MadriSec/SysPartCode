@@ -13,6 +13,11 @@ using namespace std::chrono;
 #include "pass/resolveplt.h"
 #include "pass/collapseplt.h"
 
+#undef DEBUG_GROUP
+#define DEBUG_GROUP syspartcli
+#define D_syspartcli -1
+#include "log/log.h"
+
 /* Required for parsing command line options */
 char *filename = NULL;
 char *func_name;
@@ -159,6 +164,9 @@ int main(int argc, char *argv[])
     {
         std::cerr << "--fcg-json requires -a 23" << endl;
         return -1;
+    }
+    if (fcg_json) {
+        LogStream::overrideStream(&std::cerr);
     }
     Syspart sp;
     Program *prog = NULL;

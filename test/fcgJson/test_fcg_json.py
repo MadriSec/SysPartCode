@@ -61,7 +61,7 @@ def main():
             check=True,
         )
 
-        for analysis_options in ((), ("-i",)):
+        for analysis_options in ((), ("-i",), ("-l",)):
             old = run_syspart(binary, roots, *analysis_options)
             new = run_syspart(binary, roots, *analysis_options, "--fcg-json")
             graph = json.loads(new)
