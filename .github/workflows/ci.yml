@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+    inputs:
+      candidate-ref:
+        description: Branch or commit to compare against main
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+  SYSPART_TIMEOUT: 1800
+  BASE_REF: ${{ github.event.pull_request.base.sha || 'main' }}
+  CANDIDATE_REF: ${{ github.event.pull_request.head.sha || github.event.inputs['candidate-ref'] }}
+  CANDIDATE_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+  COMPARE_DIR: /tmp/syspart-compare
+  BENCHMARK_DIR: /tmp/syspart-benchmark
+
+jobs:
+  compare:
+    name: compare the outputs of candidate with main
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ env.BASE_REF }}
+          path: .ci/main
+          submodules: true
+
+      - name: Check out candidate
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.CANDIDATE_REPO }}
+          ref: ${{ env.CANDIDATE_REF }}
+          path: .ci/candidate
+          submodules: true
+
+      - name: Initialize egalito dependencies
+        run: |
+          for tree in .ci/main .ci/candidate; do
+            git -C "$tree/analysis/tools/egalito" submodule update --init \
+              dep/capstone dep/distorm3 dep/keystone
+          done
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            make g++ libreadline-dev gdb lsb-release unzip \
+            libc6-dbg libunwind-dev python3 time \
+            lighttpd nginx redis-server memcached bind9
+
+      - name: Patch egalito for parallel builds
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          old = '$(ALL_OBJECTS): | $(BUILDTREE)'
+          new = '$(ALL_OBJECTS) $(TYPICAL_OBJECTS:.o=.so): | $(BUILDTREE)'
+          for tree in ('.ci/main', '.ci/candidate'):
+              path = Path(tree) / 'analysis/tools/egalito/src/Makefile'
+              text = path.read_text()
+              if text.count(old) != 1:
+                  raise SystemExit(f'Cannot patch unexpected Makefile: {path}')
+              path.write_text(text.replace(old, new))
+          PY
+
+      - name: Build syspart
+        run: |
+          for tree in .ci/main .ci/candidate; do
+            make -C "$tree/analysis/tools/egalito" dep
+            make -C "$tree/analysis/app" -j"$(nproc)"
+          done
+
+      - name: Copy main test suite to candidate workspace
+        run: |
+          rm -rf .ci/candidate/test
+          cp -a .ci/main/test .ci/candidate/test
+
+      - name: Build fixtures and run existing tests
+        run: make -C .ci/candidate/test
+
+      - name: Compare outputs
+        id: compare
+        run: |
+          chmod +x .ci/candidate/test/*.sh
+          if .ci/candidate/test/compare.sh \
+            --main-syspart "$PWD/.ci/main/analysis/app/syspart" \
+            --candidate-syspart "$PWD/.ci/candidate/analysis/app/syspart" \
+            --repo-root "$PWD/.ci/candidate" \
+            --output-dir "$COMPARE_DIR" \
+            --verbose; then
+            echo "exit=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "exit=$?" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload comparison artifacts
+        if: ${{ steps.compare.outputs.exit != '0' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: comparison
+          path: ${{ env.COMPARE_DIR }}
+
+      - name: Verdict
+        run: |
+          EXIT="${{ steps.compare.outputs.exit }}"
+          HAS_LABEL="${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'output-change-ok') }}"
+
+          if [[ "${EXIT}" == "0" ]]; then
+            echo "✅ Main and candidate outputs match."
+            exit 0
+          fi
+          if [[ "${EXIT}" == "1" && "${HAS_LABEL}" == "true" ]]; then
+            echo "✅ Output diffs approved via 'output-change-ok' label."
+            exit 0
+          fi
+          if [[ "${EXIT}" == "1" ]]; then
+            echo "❌ Output diffs without 'output-change-ok' label. See the comparison artifact."
+          else
+            echo "❌ Comparison failed with exit code ${EXIT}. See the comparison artifact."
+          fi
+          exit 1
