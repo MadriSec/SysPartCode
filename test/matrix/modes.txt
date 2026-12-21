@@ -1,0 +1,12 @@
+# One syspart argument set per line.
+-a 1
+-a 1 -g
+-a 7,*
+-a 24
+-a 27
+-a 28
+-a 28 -g
+-a 28 -i
+-a 4
+-a 20
+-a 25

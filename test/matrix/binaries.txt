@@ -1,0 +1,6 @@
+# One binary per line. Paths may be absolute or relative to the repo root.
+/usr/sbin/lighttpd
+/usr/sbin/nginx
+/usr/bin/redis-server
+/usr/bin/memcached
+/usr/sbin/named
