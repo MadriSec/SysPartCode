@@ -225,7 +225,7 @@ class IPCallGraphNode
 					continue;
 				if(!removedUnresolvedCallSites.empty() && removedUnresolvedCallSites.count(site) != 0)
 					continue;
-				res.emplace(site.first, site.second);
+				res[site.first] = site.second;
 			}
 			return res;
 		}
